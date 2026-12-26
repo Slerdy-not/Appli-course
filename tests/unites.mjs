@@ -1,4 +1,4 @@
-import * as O from '../docs/outils.js'; import { nomTicket, lireTicket, reunir, lieuProbable } from '../docs/lecture.js'; import R from '../docs/recettes.js'; import assert from 'node:assert';
+import * as O from '../docs/outils.js'; import { nomTicket, lireTicket, devinerLieu, reunir, lieuProbable } from '../docs/lecture.js'; import R from '../docs/recettes.js'; import assert from 'node:assert';
 const p = (a, m, x, le = '2026-12-01') => ({ produit_id: a, magasin_id: m, prix: x, releve_le: le, note_le: le });
 const d = O.derniersPrix([p('lait', 'A', 1), p('lait', 'A', 2, '2026-12-20'), p('lait', 'B', 1.5), p('beurre', 'B', 3)]);
 assert.equal(d.get('lait')[0].magasin, 'B'); // le vieux prix de A ne compte plus
@@ -32,4 +32,6 @@ for (const [a, b] of [['PATCH 48213', 'Patch'], ['PATCH ANTI-MOUST 24', 'Patch a
   assert.deepEqual(px('CAFE 6,00\nLESSIVE 12,00\nSOUS TOTAL 18,00\nREMISE LESSIVE -3,00\nTOTAL 15,00'), [15, [6, 9]]);
   assert.deepEqual(px('CAFE 6,00\nLESSIVE 12,00\nSOUS TOTAL 18,00\nBON DE REDUCTION -3,00\nTOTAL 15,00'), [15, [5, 10]]);
   assert.deepEqual(px('PATCH 48213 9,90\nREMISE 30% -2,97\nREMISE FIDELITE -1,00\nCOUPON -0,50\nTOTAL 5,43').at(0), 5.43); }
+// Premier tri
+for (const [lieu, noms] of Object.entries({ frigo: ['Yaourt nature', 'Lait', 'Jus frais Paradis', 'Pâtes fraîches', 'Pâte feuilletée', 'Beurre demi-sel', 'Blanc de poulet', 'Œufs', 'Salade de riz', 'Jambon'], congelateur: ['Glace vanille', 'Épinards surgelés', 'Frites', 'Crème glacée'], placard: ['Riz', 'Lait demi-écrémé UHT', 'Lait de coco', 'Biscuits au beurre', 'Thé glacé', 'Pain au lait', 'Bananes', 'Pommes de terre', 'Pâte à tartiner', 'Thon', 'Beurre de cacahuète', 'Chips au fromage'], aucun: ['Lessive', 'Papier toilette', 'Patch', 'Crème solaire'], null: ['Truc'] })) for (const n of noms) assert.equal(String(devinerLieu(n)), lieu, n);
 console.log('calculs : ok,', R.length, 'recettes');

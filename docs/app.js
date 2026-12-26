@@ -5,7 +5,7 @@ import * as O from './outils.js';
 import { chercherCatalogue, chercherProduit, prixReleves, ENSEIGNES, PARIS } from './catalogue.js';
 import { repondre, EXEMPLES } from './assistant.js';
 import { scanner, lirePhotoTicket, lirePhotoProduit } from './scan.js';
-import { lireTicket, reunir, nomTicket, lieuProbable, comprendreEmballage } from './lecture.js';
+import { lireTicket, reunir, nomTicket, devinerLieu, comprendreEmballage } from './lecture.js';
 
 // ---------- Affichage sûr : tout texte inséré dans h`` est échappé ----------
 class Brut { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -18,7 +18,7 @@ const app = $('#app');
 const db = SUPABASE_URL ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 const TABLES = ['profils', 'foyers', 'membres', 'invitations', 'magasins', 'produits', 'stock', 'prix', 'liste', 'depenses'];
 let session = null, D = null, canal = null, nouveauMdp = false, panne = false;
-const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix', ticket: null, chat: [], liste: null, nommer: null };
+const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix', ticket: null, chat: [], liste: null, nommer: null, ranger: {} };
 try { etat.liste = localStorage.getItem('liste'); } catch { /* stockage bloqué */ }
 const LIEUX = [['frigo', 'Frigo'], ['congelateur', 'Congélateur'], ['placard', 'Placard']];
 
@@ -40,6 +40,13 @@ async function appel(p) { const { data, error } = await p; if (error) throw erro
 const rpc = (f, a) => appel(db.rpc(f, a));
 // Listes de course : la principale n'a pas d'id. D.listes vaut null tant que supabase/listes.sql n'a pas été exécuté.
 const PRINCIPALE = 'Courses';
+// Premier tri : l'endroit choisi la dernière fois sur ce téléphone, sinon celui du même produit chez vous, sinon d'après le nom.
+const lieux = () => { try { return JSON.parse(localStorage.getItem('lieux') ?? '{}'); } catch { return {}; } };
+const retenirLieu = (nom, lieu) => { const k = O.simple(nom); try { localStorage.setItem('lieux', JSON.stringify(Object.fromEntries([...Object.entries(lieux()).filter(([x]) => x !== k), [k, lieu]].slice(-800)))); } catch { /* stockage plein ou bloqué */ } };
+const trier = nom => { const k = O.simple(nom); return lieux()[k] ?? D.stock.find(s => O.simple(s.nom) === k)?.emplacement ?? devinerLieu(nom); };
+const AILLEURS = ['aucun', 'Pas dans le stock'];
+// Fiche d'un produit : l'endroit suit le nom, sauf si la personne l'a choisi.
+function trierFiche(f) { const e = f.emplacement, l = f.nom.value.trim() && trier(f.nom.value); if (!e.dataset.choisi && l) e.value = l === 'aucun' ? 'placard' : l; }
 const nomListe = id => D.listes?.find(l => l.id === id)?.nom ?? PRINCIPALE, dansListe = (id = etat.liste) => D.listes?.length ? `la liste ${nomListe(id)}` : 'ta liste';
 const mettreEnListe = (nom, format = '', q = 1, id = etat.liste) => rpc('ajouter_liste', { p_nom: nom, p_format: format, p_quantite: q, ...(id ? { p_liste_id: id } : {}) });
 const lignesDe = (d, id) => d.toutes.filter(l => (l.liste_id ?? null) === (id ?? null));
@@ -68,7 +75,7 @@ async function actualiser() {
   if (!session) return;
   try { await charger(); } catch (e) { if (!D) { panne = true; dessiner(); } else info(expliquer(e)); return; }
   ecouter(); const a = document.activeElement; // ne jamais effacer ce que la personne est en train d'écrire
-  if (!(app.contains(a) && a.matches('input:not([type=checkbox]),select')) && !['ajout', 'depense', 'ticket', 'assistant'].includes(route()[0])) dessiner();
+  if (!(app.contains(a) && a.matches('input:not([type=checkbox]),select')) && !['ajout', 'depense', 'ticket', 'assistant', 'ranger'].includes(route()[0])) dessiner();
 }
 function ecouter() {
   const f = D?.foyer?.id, plusieurs = !!D?.listes; if (canal?.foyer === f && canal?.plusieurs === plusieurs) return;
@@ -134,7 +141,7 @@ const E = {
     return h`${tete('fj', 'Liste de course', `${pluriel(D.liste.length, 'produit', 'produits')}, partagés avec la famille`)}<main>${choixListe()}
     <form class="ajout" data-f="listeplus"><input id="nouveau" name="nom" aria-label="Ajouter un produit" list="noms" required maxlength="80" autocomplete="off" placeholder="Ajouter un produit"><button>Ajouter</button></form>${suggestions()}<a class="bouton doux" href="#catalogue">Chercher dans les enseignes</a>
     ${D.liste.length ? h`<ul class="lignes pousse">${D.liste.map(l => { const p = D.derniers.get(l.produit_id)?.[0]; return h`<li class="${l.coche && 'fait'}"><label><input type="checkbox" id="c-${l.id}" data-a="cocher" data-v="${l.id}" ${brut(l.coche ? 'checked' : '')}><span><span class="nom">${l.nom}</span><span class="fin">${l.format ? `${nombre(l.quantite)} × ${l.format}` : `Quantité : ${nombre(l.quantite)}`}</span></span></label><span class="val">${p ? O.euros(p.prix * l.quantite) : ''}</span><button class="croix" data-a="oterliste" data-v="${l.id}" aria-label="Retirer ${l.nom}">×</button></li>`; })}</ul>` : h`<p class="vide pousse">Ta liste est vide. Ajoute ce qu'il te faut, toute la famille le verra.</p>`}
-    ${faits.length > 0 && h`<a class="bouton" href="#ajout-l-${faits[0].id}">Ranger mes achats (${faits.length})</a>`}
+    ${faits.length > 0 && h`<a class="bouton" href="#ranger">Ranger mes achats (${faits.length})</a>`}
     ${m && h`<section class="carte fv rang" style="flex-direction:row"><span>${m.complet ? 'Le moins cher pour cette liste' : 'Magasin où tu connais le plus de prix'}<br><b style="font-size:20px">${D.magasin.get(m.magasin)}</b><br><span style="font-size:14px">${m.connus === D.liste.length ? 'Tous les prix sont connus' : `Prix connus pour ${m.connus} produit${m.connus > 1 ? 's' : ''} sur ${D.liste.length}`}</span></span><b style="font-size:26px;white-space:nowrap">${O.euros(m.total)}</b></section>`}${etat.liste && h`<div class="duo"><button class="doux" data-a="nommer" data-v="${etat.liste}">Renommer</button><button class="rouge" data-a="finliste">Supprimer la liste</button></div>`}</main>${bas('liste')}`;
   },
   frigo() {
@@ -184,13 +191,19 @@ const E = {
     <section class="pousse"><h2>Membres</h2><ul class="lignes">${[...D.membres].sort((a, b) => a.rejoint_le.localeCompare(b.rejoint_le)).map(m => h`<li><span class="pastille" aria-hidden="true">${[...nom(m.user_id)][0].toUpperCase()}</span><span class="nom pousse">${nom(m.user_id)}${m.user_id === moi.user_id && ' (toi)'}</span><span class="fin">${m.role === 'responsable' ? 'Responsable' : 'Membre'}</span>${moi.role === 'responsable' && m.user_id !== moi.user_id && h`<button class="croix" data-a="retirer" data-v="${m.user_id}" aria-label="Retirer ${nom(m.user_id)}">×</button>`}</li>`)}</ul></section>
     <button class="doux" data-a="exporter">Télécharger une copie de nos données</button><button class="doux" data-a="sortir">Me déconnecter</button><button class="rouge" data-a="quitter">Quitter la famille</button><button class="lien" style="color:var(--r)" data-a="supprimer">Supprimer mon compte</button></main>`;
   },
+  ranger() {
+    const l = D.liste.filter(l => l.coche).map(l => ({ ...l, lieu: etat.ranger[l.id]?.lieu ?? trier(l.nom) ?? 'frigo', date: etat.ranger[l.id]?.date ?? '' })), choix = [...LIEUX, AILLEURS];
+    return h`${tete('fb', 'Ranger mes achats', 'J\'ai fait un premier tri, change ce qui ne va pas', ['liste', 'Liste'])}<main>${l.length ? h`<form data-f="ranger">${choix.map(([v, t]) => { const m = l.filter(x => x.lieu === v); return h`<section class="tri" data-lieu="${v}" ${brut(m.length ? '' : 'hidden')}><h2>${t}</h2><ul class="lignes">${m.map(x => h`<li class="arange" data-id="${x.id}"><span class="rang"><span class="nom">${x.nom}</span><a class="fin" href="#ajout-l-${x.id}">Ajouter le prix</a></span><span class="fin">${x.format ? `${nombre(x.quantite)} × ${x.format}` : `Quantité : ${nombre(x.quantite)}`}</span>
+      <div class="duo"><label class="champ">Endroit<select name="lieu-${x.id}">${choix.map(([a, b]) => h`<option value="${a}" ${brut(a === x.lieu ? 'selected' : '')}>${b}</option>`)}</select></label>${champ(`date-${x.id}`, 'Péremption', `type="date" ${val(x.date)}`)}</div></li>`)}</ul></section>`; })}
+    <p class="fin">La date est facultative. L'appli retient l'endroit que tu choisis pour la prochaine fois.</p><p class="erreur" role="alert" hidden></p><button>Tout ranger (${l.length})</button></form>` : h`<p class="vide">Coche d'abord dans ta liste ce que tu as acheté.</p>`}</main>${bas('liste')}`;
+  },
   ajout(id) {
-    const l = D.toutes.find(x => 'l-' + x.id === id), cat = id === 'cat' ? etat.cat.choix : null, dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
+    const l = D.toutes.find(x => 'l-' + x.id === id), cat = id === 'cat' ? etat.cat.choix : null, place = cat?.lieu ?? ((l || cat) && trier((l ?? cat).nom)), ici = place === 'aucun' ? 'placard' : place || etat.lieu, dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
     return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main>${!l && !cat && h`<button data-a="scancode">${brut(SCAN)}Scanner le produit</button>${photo('photoproduit', 'Photo du produit')}`}<div id="autres" hidden></div><form class="pousse" data-f="stock" data-v="${l?.id}">
     ${champ('nom', 'Produit', `required maxlength="80" list="noms" autocomplete="off" placeholder="Nom, ou numéro du code-barres" ${val(l?.nom ?? cat?.nom)}`)}
     <div class="duo">${champ('format', 'Format', `maxlength="40" autocomplete="off" placeholder="1 l, 500 g…" ${val(l?.format ?? cat?.format)}`)}${champ('quantite', 'Quantité', `required inputmode="decimal" autocomplete="off" ${val(l ? String(l.quantite).replace('.', ',') : cat?.q ?? '1')}`)}</div>
     <div class="avec">${champ('peremption', 'Date de péremption', 'type="date"')}<button type="button" class="doux" data-a="scandate">${brut(SCAN)}Lire la date</button></div><p class="fin" id="aidedate">Laisse vide si le produit n'en a pas.</p>
-    <label class="champ">Emplacement<select id="emplacement" name="emplacement">${LIEUX.map(([v, t]) => h`<option value="${v}" ${brut(v === etat.lieu ? 'selected' : '')}>${t}</option>`)}</select></label>
+    <label class="champ">Emplacement<select id="emplacement" name="emplacement">${LIEUX.map(([v, t]) => h`<option value="${v}" ${brut(v === ici ? 'selected' : '')}>${t}</option>`)}</select></label>
     <div class="duo">${champ('prix', 'Prix d\'un seul (€)', 'inputmode="decimal" autocomplete="off" placeholder="Facultatif"')}${champ('magasin', 'Magasin', `maxlength="60" list="magasins" autocomplete="off" placeholder="Facultatif" ${val(l && dern?.releve_le === O.jourLocal() ? D.magasin.get(dern.magasin_id) : '')}`)}</div>
     <p class="unite" id="unite" aria-live="polite" hidden></p><p class="fin">Le prix sert à comparer les magasins et s'ajoute à tes dépenses du mois. Les noms trouvés au scan viennent d'Open Food Facts. Une photo reste sur ton téléphone : seuls quelques mots lus dessus servent à chercher le produit.</p><p class="erreur" role="alert" hidden></p><button>${l ? 'Ranger' : 'Ajouter'}</button></form>${suggestions()}</main>`;
   },
@@ -265,11 +278,11 @@ const A = { // boutons
   async chatfaire(v) {
     const [i, j] = v.split('-').map(Number), m = etat.chat[i], b = m.r.boutons[j]; if (m.faits.includes(j)) return;
     if (b.faire === 'catalogue') { etat.cat = { q: b.nom, enseigne: '', res: null, prix: null, montre: 20 }; location.hash = 'catalogue'; return remplir(); }
-    if (b.faire === 'fiche') { etat.cat.choix = { nom: b.nom, format: b.format, q: b.q }; if (b.lieu) etat.lieu = b.lieu; location.hash = 'ajout-cat'; return; }
+    if (b.faire === 'fiche') { etat.cat.choix = { nom: b.nom, format: b.format, q: b.q, lieu: b.lieu }; location.hash = 'ajout-cat'; return; }
     m.faits.push(j); try { if (b.faire === 'liste') await mettreEnListe(b.nom, b.format, b.q, sur(m.liste, D.listes ?? [])?.id ?? null); else await rpc('changer_stock', { p_id: b.id, p_delta: -b.q }); } catch (e) { m.faits = m.faits.filter(x => x !== j); throw e; } finally { if (route()[0] === 'assistant') dessiner(); }
   },
   oterticket() { etat.ticket = null; dessiner(); },
-  autre(v) { const p = etat.autres[v], f = $('form[data-f=stock]'); f.nom.value = p.nom; if (p.format && !f.format.value) f.format.value = p.format; montrerUnite(); info(`${p.nom} choisi.`); },
+  autre(v) { const p = etat.autres[v], f = $('form[data-f=stock]'); f.nom.value = p.nom; if (p.format && !f.format.value) f.format.value = p.format; trierFiche(f); montrerUnite(); info(`${p.nom} choisi.`); },
   async code() { await rpc('nouveau_code'); },
   async copier(v) { try { await navigator.clipboard.writeText(v); info('Code copié.'); } catch { info('Appuie longtemps sur le code pour le copier.'); } },
   async retirer(v) { const n = D.profils.find(p => p.id === v)?.nom; if (confirm(`Retirer ${n} de la famille ? Cette personne ne verra plus rien.`)) await rpc('retirer_membre', { p_user: v }); },
@@ -294,7 +307,7 @@ const prixExact = (a, q, p) => q === a.quantite && p === a.prix ? a.montant / a.
 const besoin = (v, m) => { if (v == null || v <= 0) throw { clair: m }; return v; };
 async function remplirCode(f, code, trouver, date) {
   $('#autres').hidden = true; f.dataset.code = code; info('Recherche du produit…'); const p = await trouver; if (!f.isConnected) return info();
-  f.nom.value = p?.nom ?? ''; f.format.value = p?.format ?? '';
+  f.nom.value = p?.nom ?? ''; f.format.value = p?.format ?? ''; trierFiche(f);
   if (p) info(date ? `${p.nom}, ${O.dateLongue(date)}. Vérifie la date.` : `${p.nom} trouvé. Complète sa date et son prix.`);
   montrerUnite(); if (!p) { info(`Code ${code} inconnu. Écris le nom du produit, ce téléphone le retiendra.`); f.nom.focus(); }
 }
@@ -325,7 +338,7 @@ async function lireTickets(fichiers) {
       const quoi = fichiers.length > 1 ? `Photo ${n + 1} sur ${fichiers.length} : ` : ''; dire(quoi + 'préparation de la lecture…');
       const juger = x => { const r = lireTicket(x), k = r.articles.length; return !k ? 0 : r.total && Math.abs(r.total - r.somme) <= .02 ? 1 : Math.min(.9, k / 60 + (r.total ? .3 * Math.max(0, 1 - Math.abs(r.total - r.somme) / r.total) : 0)); };
       const r = lireTicket(await lirePhotoTicket(f, juger, i => dire(quoi + (i ? 'je relis pour vérifier…' : 'lecture du ticket…')))), m = r.magasin || etat.ticket?.magasin || lus[0]?.magasin || '', l = libelles();
-      for (const a of r.articles) { const k = l[cleTicket(m, a.brut)], p = D.produits.filter(p => O.simple(p.nom) === O.simple(a.nom)); Object.assign(a, k ? { nom: O.simple(nomTicket(k.nom).nom) === O.simple(a.nom) ? a.nom : k.nom, format: a.format || k.format, lieu: k.lieu } : { lieu: lieuProbable(a.nom), format: a.format || (p.length === 1 ? p[0].format : '') }); }
+      for (const a of r.articles) { const k = l[cleTicket(m, a.brut)], p = D.produits.filter(p => O.simple(p.nom) === O.simple(a.nom)); Object.assign(a, k ? { nom: O.simple(nomTicket(k.nom).nom) === O.simple(a.nom) ? a.nom : k.nom, format: a.format || k.format, lieu: k.lieu } : { lieu: trier(a.nom) ?? 'frigo', format: a.format || (p.length === 1 ? p[0].format : '') }); }
       lus.push(r);
     }
   } catch { dire('La lecture n\'a pas marché. Vérifie ta connexion, puis réessaie.'); return; }
@@ -345,7 +358,7 @@ async function lireProduit(fichier) {
     dire('Je regarde la photo…'); const r = await lirePhotoProduit(fichier, e => dire(e === 'code' ? 'Je cherche un code-barres…' : 'Je lis l\'emballage…')); if (!f.isConnected) return;
     if (r.code) { const k = codes()[r.code]; await remplirCode(f, r.code, k ? Promise.resolve(k) : chercherProduit(r.code).catch(() => undefined)); return; }
     dire('Je cherche le produit…'); const p = await comprendreEmballage(r, D.produits); if (!f.isConnected) return; delete f.dataset.code;
-    if (p.nom) { f.nom.value = p.nom.slice(0, 80); f.emplacement.value = ['frigo', 'congelateur', 'placard'].includes(lieuProbable(p.nom)) ? lieuProbable(p.nom) : 'placard'; } if (p.format) f.format.value = p.format; if (p.date) poserDate(p.date); montrerUnite(); etat.autres = p.autres;
+    if (p.nom) { f.nom.value = p.nom.slice(0, 80); trierFiche(f); } if (p.format) f.format.value = p.format; if (p.date) poserDate(p.date); montrerUnite(); etat.autres = p.autres;
     z.innerHTML = ech(!p.nom ? h`<p>Je n'arrive pas à lire cet emballage. Reprends la photo de face et de plus près, ou écris le nom.</p>` : h`<p>${p.sur ? 'Fiche remplie d\'après la photo. Vérifie le nom et le format.' : 'Produit non trouvé dans la base. J\'ai mis les mots lus, corrige le nom.'}${!p.date && ' La date n\'est pas sur cette photo.'}</p>${p.autres.length > 0 && h`<p class="fin">Ce n'est pas ça ? Choisis :</p>${p.autres.map((x, i) => h`<button type="button" class="doux" data-a="autre" data-v="${i}">${x.nom}</button>`)}`}`);
   } catch { dire('La photo n\'a pas pu être lue. Vérifie ta connexion, puis réessaie.'); }
 }
@@ -390,7 +403,19 @@ const F = { // formulaires
     const q = besoin(O.lireNombre(x.quantite), 'La quantité doit être un nombre plus grand que 0.'), prix = x.prix.trim() ? besoin(O.lireNombre(x.prix), 'Écris le prix comme ceci : 1,15') : null;
     await rpc('ajouter_stock', { p_nom: x.nom, p_format: x.format, p_quantite: q, p_peremption: x.peremption || null, p_emplacement: x.emplacement, p_prix: prix, p_magasin: x.magasin, p_liste: v || null, p_jour: O.jourLocal() });
     if (f.dataset.code) retenir(f.dataset.code, { nom: x.nom.trim(), format: x.format.trim() });
-    etat.lieu = x.emplacement; await charger(); const suite = v && D.liste.find(l => l.coche); info(`${x.nom.trim()} est rangé.`); location.hash = suite ? 'ajout-l-' + suite.id : 'frigo';
+    retenirLieu(x.nom, x.emplacement); etat.lieu = x.emplacement; await charger(); const suite = v && D.liste.some(l => l.coche); info(`${x.nom.trim()} est rangé.`); location.hash = suite ? 'ranger' : 'frigo';
+  },
+  async ranger(x, v, f) { // ligne par ligne : si la connexion coupe, ce qui est rangé quitte l'écran et la liste
+    const l = [...f.querySelectorAll('.arange')]; let n = 0;
+    for (const li of l) {
+      const id = li.dataset.id, p = sur(id, D.toutes), lieu = x[`lieu-${id}`]; if (!p) { li.remove(); continue; }
+      try {
+        if (lieu === 'aucun') await appel(db.from('liste').delete().eq('id', id));
+        else await rpc('ajouter_stock', { p_nom: p.nom, p_format: p.format, p_quantite: p.quantite, p_peremption: x[`date-${id}`] || null, p_emplacement: lieu, p_prix: null, p_magasin: '', p_liste: id, p_jour: O.jourLocal() });
+      } catch (e) { throw { clair: `${expliquer(e).replace(' Rien n\'a été enregistré.', '')} ${n ? `${pluriel(n, 'produit est rangé', 'produits sont rangés')}. Appuie encore pour le reste.` : 'Rien n\'a été rangé.'}` }; }
+      retenirLieu(p.nom, lieu); delete etat.ranger[id]; li.remove(); n++;
+    }
+    etat.lieu = 'tout'; info(`${pluriel(n, 'produit rangé', 'produits rangés')}.`); location.hash = 'frigo';
   },
   async ticket(x) {
     const t = etat.ticket, garde = t.articles.map((a, i) => [a, i]).filter(([a, i]) => x[`ok-${i}`] && !a.fait); if (!garde.length) throw { clair: 'Garde au moins un article.' };
@@ -402,7 +427,7 @@ const F = { // formulaires
           if (magasin) await rpc('noter_prix', { p_produit: await rpc('trouver_produit', { p_nom: c.nom, p_format: c.format }), p_magasin: magasin, p_prix: c.prix, p_jour: x.jour });
           await appel(db.from('depenses').insert({ libelle: c.nom, montant: Math.round(c.q * c.prix * 100) / 100, magasin, jour: x.jour })); if (l) await appel(db.from('liste').delete().eq('id', l.id));
         } else await rpc('ajouter_stock', { p_nom: c.nom, p_format: c.format, p_quantite: c.q, p_peremption: c.date, p_emplacement: c.lieu, p_prix: c.prix, p_magasin: magasin, p_liste: l?.id ?? null, p_jour: x.jour });
-        c.a.fait = true; try { localStorage.setItem('libelles', JSON.stringify(Object.fromEntries([...Object.entries(libelles()), [cleTicket(magasin, c.a.brut), { nom: c.nom, format: c.format, lieu: c.lieu }]].slice(-800)))); } catch { /* stockage plein ou bloqué */ }
+        c.a.fait = true; retenirLieu(c.nom, c.lieu); try { localStorage.setItem('libelles', JSON.stringify(Object.fromEntries([...Object.entries(libelles()), [cleTicket(magasin, c.a.brut), { nom: c.nom, format: c.format, lieu: c.lieu }]].slice(-800)))); } catch { /* stockage plein ou bloqué */ }
       }
     } catch (e) { // ce qui est déjà enregistré ne doit pas l'être deux fois
       document.querySelectorAll('.article').forEach(li => { if (t.articles[li.dataset.i].fait) { const b = li.querySelector('input[type=checkbox]'); b.checked = false; b.disabled = true; } }); compterTicket();
@@ -429,9 +454,15 @@ app.addEventListener('input', e => { // recherche, et format repris du produit c
   if (e.target.id === 'nom' && /^\s*(\d\s*){8,13}$/.test(e.target.value) && O.bonCode(e.target.value.replace(/\s/g, ''))) { const c = e.target.value.replace(/\s/g, ''), k = codes()[c]; remplirCode(e.target.form, c, k ? Promise.resolve(k) : chercherProduit(c).catch(() => undefined)); return; } // numéro du code-barres écrit à la main
   if (e.target.id === 'nom' && $('#format') && !$('#format').value) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(e.target.value)); if (p.length === 1) $('#format').value = p[0].format; }
 });
-app.addEventListener('input', e => { if (['prix', 'format', 'nom'].includes(e.target.id)) montrerUnite(); if (e.target.form?.dataset.f === 'ticket') compterTicket(); });
+app.addEventListener('input', e => { if (['prix', 'format', 'nom'].includes(e.target.id)) montrerUnite(); if (e.target.id === 'nom' && e.target.form.emplacement) trierFiche(e.target.form); if (e.target.form?.dataset.f === 'ticket') compterTicket(); });
 app.addEventListener('change', async e => {
-  const x = e.target; if (x.type !== 'file' || !x.files.length) return; const f = [...x.files]; x.value = ''; x.disabled = true;
+  const x = e.target; if (x.id === 'emplacement') x.dataset.choisi = 1;
+  const li = x.closest('.arange'); if (li) { // garde les choix, et change le produit de groupe
+    const [lieu, date] = li.querySelectorAll('select,input'), f = x.form; etat.ranger[li.dataset.id] = { lieu: lieu.value, date: date.value };
+    if (x === lieu) { f.querySelector(`[data-lieu="${lieu.value}"] ul`).append(li); f.querySelectorAll('.tri').forEach(s => { s.hidden = !s.querySelector('li'); }); }
+    return;
+  }
+  if (x.type !== 'file' || !x.files.length) return; const f = [...x.files]; x.value = ''; x.disabled = true;
   if (x.id.startsWith('phototicket')) await lireTickets(f); else if (x.id.startsWith('photoproduit')) await lireProduit(f[0]); x.disabled = false;
 });
 addEventListener('hashchange', () => { dessiner(); if (location.hash === '#ajout-scan') { history.replaceState(null, '', '#ajout'); faire(A.scancode); } });
@@ -441,7 +472,7 @@ addEventListener('online', () => actualiser());
 // ---------- Démarrage ----------
 if (db) db.auth.onAuthStateChange((ev, s) => {
   const avant = session?.user.id; session = s; if (ev === 'PASSWORD_RECOVERY') nouveauMdp = true;
-  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, ticket: null, chat: [], cherche: '', produit: null, mois: 0, lieu: 'frigo' }); dessiner(); }
+  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, ticket: null, chat: [], cherche: '', produit: null, mois: 0, lieu: 'frigo', ranger: {}, nommer: null }); dessiner(); }
   else if (s.user.id !== avant || !D) { D = null; dessiner(); setTimeout(actualiser); } // setTimeout : pas d'appel Supabase dans ce rappel
 });
 else dessiner();
