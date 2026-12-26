@@ -84,7 +84,8 @@ const suggestions = () => h`<datalist id="noms">${[...new Set(D.produits.map(p =
 
 const SCAN = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="margin-right:8px;flex:none"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M8 8v8M12 8v8M16 8v8"/></svg>';
 
-const photo = (id, l, plusieurs) => h`<label class="bouton doux">${l}<input class="cache" id="${id}" type="file" accept="image/*" ${brut(plusieurs ? 'multiple' : '')}></label>`;
+// Deux boutons : sur Android, un seul champ n'ouvre que la galerie. « capture » ouvre directement l'appareil photo.
+const photo = (id, l, plusieurs, fort) => h`<div class="duo"><label class="bouton ${!fort && 'doux'}">${l}<input class="cache" id="${id}-appareil" type="file" accept="image/*" capture="environment"></label><label class="bouton doux">Choisir une photo<input class="cache" id="${id}" type="file" accept="image/*" ${brut(plusieurs ? 'multiple' : '')}></label></div>`;
 
 const BULLE = '<svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#17523A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M4 5h16v11H11l-4 4v-4H4z"/><path d="M8 9h8M8 12h5"/></svg>';
 const gras = t => t.split('**').map((x, i) => i % 2 ? h`<b>${x}</b>` : x);
@@ -191,7 +192,7 @@ const E = {
     <section><h2>Détail</h2>${d.lignes.length ? h`<ul class="lignes">${d.lignes.map(x => h`<li><span class="pousse"><span class="nom">${x.libelle}</span><span class="fin">${sousNom(O.dateCourte(x.jour), x.magasin)}</span></span><span class="val">${O.euros(x.montant)}</span><button class="croix" data-a="oterdepense" data-v="${x.id}" aria-label="Supprimer ${x.libelle}, ${O.euros(x.montant)}">×</button></li>`)}</ul>` : h`<p class="vide">Aucune dépense ce mois-ci. Elles s'ajoutent quand tu ranges un achat avec son prix.</p>`}</section></main>`;
   },
   ticket() {
-    const t = etat.ticket; if (!t) return h`${tete('fv', 'Ticket de caisse', 'Tes achats, leurs prix et la dépense en une fois', ['frigo', 'Frigo'])}<main><p>Prends le ticket en photo, ou choisis une photo déjà prise.</p><ul class="conseils"><li>Pose-le bien à plat, dans une bonne lumière.</li><li>Remplis la photo avec le ticket, sans couper les prix.</li><li>S'il est long, prends plusieurs photos, de haut en bas.</li></ul>${photo('phototicket', 'Prendre ou choisir une photo', true)}<p class="fin" id="lecture" role="status"></p><p class="fin">La photo reste sur ton téléphone. Tu vérifies tout avant d'enregistrer.</p></main>`;
+    const t = etat.ticket; if (!t) return h`${tete('fv', 'Ticket de caisse', 'Tes achats, leurs prix et la dépense en une fois', ['frigo', 'Frigo'])}<main><p>Prends ton ticket en photo, ou choisis une photo déjà prise.</p><ul class="conseils"><li>Pose-le bien à plat, dans une bonne lumière.</li><li>Remplis la photo avec le ticket, sans couper les prix.</li><li>S'il est long, prends plusieurs photos, de haut en bas.</li></ul>${photo('phototicket', 'Prendre en photo', true, true)}<p class="fin" id="lecture" role="status"></p><p class="fin">La photo reste sur ton téléphone. Tu vérifies tout avant d'enregistrer.</p></main>`;
     const choix = [...LIEUX, ['aucun', 'Pas dans le stock']];
     return h`${tete('fv', 'Vérifie ton ticket', pluriel(t.articles.length, 'article lu', 'articles lus'), ['frigo', 'Frigo'])}<main><form data-f="ticket"><div class="duo">${champ('magasin', 'Magasin', `maxlength="60" list="magasins" autocomplete="off" ${val(t.magasin)}`)}${champ('jour', 'Date d\'achat', `type="date" required max="${O.jourLocal()}" ${val(t.jour ?? O.jourLocal())}`)}</div>
     <p class="fin">Décoche ce que tu ne veux pas garder. Appuie sur un article pour corriger, choisir l'endroit ou mettre sa date de péremption.</p>
@@ -199,7 +200,7 @@ const E = {
       <div class="duo">${champ(`format-${i}`, 'Format', `maxlength="40" autocomplete="off" placeholder="1 L, 500 g…" ${val(a.format)}`)}${champ(`quantite-${i}`, 'Quantité', `inputmode="decimal" autocomplete="off" ${val(String(a.quantite).replace('.', ','))}`)}</div>
       <div class="duo">${champ(`prix-${i}`, 'Prix d\'un seul (€)', `inputmode="decimal" autocomplete="off" ${val(a.prix.toFixed(2).replace('.', ','))}`)}<label class="champ">Emplacement<select name="lieu-${i}">${choix.map(([v, l]) => h`<option value="${v}" ${brut(v === a.lieu ? 'selected' : '')}>${l}</option>`)}</select></label></div>${champ(`peremption-${i}`, 'Date de péremption', `type="date" ${val(a.peremption)}`)}</div></details></li>`)}</ul>
     <section class="carte fj"><div class="rang"><b>Total gardé</b><b id="somme" style="font-size:26px"></b></div><p id="ecart"></p></section>
-    <p class="erreur" role="alert" hidden></p><button>Enregistrer les achats</button><p class="fin" id="lecture" role="status"></p>${photo('phototicket', 'Ajouter la suite du ticket', true)}<button type="button" class="lien" data-a="oterticket">Recommencer</button></form>${suggestions()}</main>`;
+    <p class="erreur" role="alert" hidden></p><button>Enregistrer les achats</button><p class="fin" id="lecture" role="status"></p>${h`<p class="fin">Il manque le bas du ticket ? Ajoute une autre photo.</p>${photo('phototicket', 'Photographier la suite', true)}`}<button type="button" class="lien" data-a="oterticket">Recommencer</button></form>${suggestions()}</main>`;
   },
   assistant() {
     return h`${tete('fv', 'Assistant', 'Il répond avec les données de ta famille', ['', 'Accueil'])}<main><div class="chat pousse" role="log" aria-label="Discussion">${!etat.chat.length && h`<div class="bulle"><p>Bonjour ! Demande-moi ce que tu veux savoir sur ton frigo, tes dates, tes prix, tes dépenses ou tes recettes.</p>${exemples(EXEMPLES)}</div>`}
@@ -406,7 +407,7 @@ app.addEventListener('input', e => { // recherche, et format repris du produit c
 app.addEventListener('input', e => { if (['prix', 'format', 'nom'].includes(e.target.id)) montrerUnite(); if (e.target.form?.dataset.f === 'ticket') compterTicket(); });
 app.addEventListener('change', async e => {
   const x = e.target; if (x.type !== 'file' || !x.files.length) return; const f = [...x.files]; x.value = ''; x.disabled = true;
-  if (x.id === 'phototicket') await lireTickets(f); else if (x.id === 'photoproduit') await lireProduit(f[0]); x.disabled = false;
+  if (x.id.startsWith('phototicket')) await lireTickets(f); else if (x.id.startsWith('photoproduit')) await lireProduit(f[0]); x.disabled = false;
 });
 addEventListener('hashchange', () => { dessiner(); if (location.hash === '#ajout-scan') { history.replaceState(null, '', '#ajout'); faire(A.scancode); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) actualiser(); });
