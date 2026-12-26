@@ -2,6 +2,7 @@ import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import RECETTES from './recettes.js';
 import { DESSINS, ICONES } from './dessins.js';
 import * as O from './outils.js';
+import { chercherCatalogue, prixRepandus, ENSEIGNES } from './catalogue.js';
 import { scanner, chercherProduit } from './scan.js';
 
 // ---------- Affichage sûr : tout texte inséré dans h`` est échappé ----------
@@ -15,7 +16,7 @@ const app = $('#app');
 const db = SUPABASE_URL ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 const TABLES = ['profils', 'foyers', 'membres', 'invitations', 'magasins', 'produits', 'stock', 'prix', 'liste', 'depenses'];
 let session = null, D = null, canal = null, nouveauMdp = false, panne = false;
-const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0 };
+const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null } };
 const LIEUX = [['frigo', 'Frigo'], ['congelateur', 'Congélateur'], ['placard', 'Placard']];
 
 // ---------- Messages ----------
@@ -110,7 +111,7 @@ const E = {
   liste() {
     const cl = O.meilleurMagasin(D.liste, D.derniers), m = cl[0], faits = D.liste.filter(l => l.coche);
     return h`${tete('fj', 'Liste de course', `${pluriel(D.liste.length, 'produit', 'produits')}, partagés avec la famille`)}<main>
-    <form class="ajout" data-f="listeplus"><input id="nouveau" name="nom" aria-label="Ajouter un produit" list="noms" required maxlength="80" autocomplete="off" placeholder="Ajouter un produit"><button>Ajouter</button></form>${suggestions()}
+    <form class="ajout" data-f="listeplus"><input id="nouveau" name="nom" aria-label="Ajouter un produit" list="noms" required maxlength="80" autocomplete="off" placeholder="Ajouter un produit"><button>Ajouter</button></form>${suggestions()}<a class="bouton doux" href="#catalogue">Chercher dans les enseignes</a>
     ${D.liste.length ? h`<ul class="lignes pousse">${D.liste.map(l => { const p = D.derniers.get(l.produit_id)?.[0]; return h`<li class="${l.coche && 'fait'}"><label><input type="checkbox" id="c-${l.id}" data-a="cocher" data-v="${l.id}" ${brut(l.coche ? 'checked' : '')}><span><span class="nom">${l.nom}</span><span class="fin">${l.format ? `${nombre(l.quantite)} × ${l.format}` : `Quantité : ${nombre(l.quantite)}`}</span></span></label><span class="val">${p ? O.euros(p.prix * l.quantite) : ''}</span><button class="croix" data-a="oterliste" data-v="${l.id}" aria-label="Retirer ${l.nom}">×</button></li>`; })}</ul>` : h`<p class="vide pousse">Ta liste est vide. Ajoute ce qu'il te faut, toute la famille le verra.</p>`}
     ${faits.length > 0 && h`<a class="bouton" href="#ajout-l-${faits[0].id}">Ranger mes achats (${faits.length})</a>`}
     ${m && h`<section class="carte fv rang" style="flex-direction:row"><span>${m.complet ? 'Le moins cher pour cette liste' : 'Magasin où tu connais le plus de prix'}<br><b style="font-size:20px">${D.magasin.get(m.magasin)}</b><br><span style="font-size:14px">${m.connus === D.liste.length ? 'Tous les prix sont connus' : `Prix connus pour ${m.connus} produit${m.connus > 1 ? 's' : ''} sur ${D.liste.length}`}</span></span><b style="font-size:26px;white-space:nowrap">${O.euros(m.total)}</b></section>`}</main>${bas('liste')}`;
@@ -123,13 +124,23 @@ const E = {
   },
   produits() {
     const q = O.simple(etat.cherche), ps = D.produits.filter(p => O.simple(p.nom).includes(q)).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
-    return h`${tete('fc', 'Produits', 'Compare les prix entre tes magasins')}<main><input id="cherche" type="search" aria-label="Chercher un produit" placeholder="Chercher un produit" ${brut(val(etat.cherche))}>
+    return h`${tete('fc', 'Produits', 'Compare les prix entre tes magasins')}<main><input id="cherche" type="search" aria-label="Chercher dans mes produits" placeholder="Chercher dans mes produits" ${brut(val(etat.cherche))}><a class="bouton doux" href="#catalogue">Chercher dans les enseignes</a>
     ${ps.length ? h`<ul style="display:grid;gap:12px">${ps.map(p => {
       const px = D.derniers.get(p.id) ?? [], max = Math.max(...px.map(x => x.prix)), ouvert = etat.produit === p.id, reste = D.stock.filter(s => s.produit_id === p.id).reduce((a, s) => a + s.quantite, 0);
       return h`<li class="carte bord"><button class="produit" data-a="produit" data-v="${p.id}" aria-expanded="${ouvert}"><span><span class="nom">${p.nom}</span><span class="fin">${sousNom(p.format, px[0] ? `moins cher chez ${D.magasin.get(px[0].magasin)}` : 'aucun prix noté')}</span></span><span class="val">${px[0] ? O.euros(px[0].prix) : ''}</span></button>
       ${ouvert && h`<p class="fin">${reste ? `Il en reste ${nombre(reste)} à la maison` : 'Il n\'en reste plus à la maison'}</p>${px.length > 0 && h`<ul style="display:grid;gap:12px">${px.map((x, i) => h`<li class="${i === 0 && 'top'}"><span class="rang"><span>${D.magasin.get(x.magasin)}${i === 0 && px.length > 1 && ' · le moins cher'}</span><span>${O.euros(x.prix)}</span></span><span class="barre" style="display:block"><i style="width:${x.prix / max * 100}%"></i></span><span class="fin" style="font-weight:400">Relevé le ${O.dateCourte(x.le)}${O.joursRestants(x.le) < -60 && ', à vérifier'}</span></li>`)}</ul>`}
       <form data-f="prix" data-v="${p.id}"><div class="duo">${champ('magasin', 'Magasin', 'required maxlength="60" list="magasins" autocomplete="off"')}${champ('prix', 'Prix (€)', 'required inputmode="decimal" autocomplete="off" placeholder="1,15"')}</div><p class="erreur" role="alert" hidden></p><div class="duo"><button>Noter ce prix</button><button type="button" class="doux" data-a="enliste" data-v="${p.id}">Mettre en liste</button></div></form>`}</li>`; })}</ul>${suggestions()}`
       : h`<p class="vide">${q ? 'Aucun produit ne correspond.' : 'Tes produits apparaîtront ici dès que tu en ajoutes un à la liste ou au frigo.'}</p>`}</main>${bas('produits')}`;
+  },
+  catalogue() {
+    const c = etat.cat;
+    return h`${tete('fc', 'Produits des enseignes', 'Carrefour, Lidl, Leclerc et les autres', ['produits', 'Produits'])}<main><form data-f="catalogue">${champ('q', 'Produit', `required minlength="2" maxlength="60" type="search" autocomplete="off" placeholder="Lait demi-écrémé" ${val(c.q)}`)}
+    <label class="champ">Enseigne<select id="enseigne" name="enseigne"><option value="">Toutes</option>${ENSEIGNES.map(([n]) => h`<option ${brut(n === c.enseigne ? 'selected' : '')}>${n}</option>`)}</select></label><p class="erreur" role="alert" hidden></p><button>Chercher</button></form>
+    ${c.res?.length > 0 && h`<ul style="display:grid;gap:12px">${c.res.map((p, i) => { const px = c.prix?.[p.code]; return h`<li class="carte bord"><div><span class="nom">${p.nom}</span><span class="fin">${p.format}</span></div>
+      ${px ? h`<ul style="display:grid;gap:4px">${px.slice(0, 4).map(x => h`<li class="rang"><span>${x.enseigne} <span class="fin">vu le ${O.dateCourte(x.le)}</span></span><b>${O.euros(x.prix)}</b></li>`)}</ul>` : h`<p class="fin">${c.prix ? 'Aucun prix connu' : 'Recherche des prix…'}</p>`}
+      <div class="duo"><button data-a="catliste" data-v="${i}">Mettre en liste</button><button class="doux" data-a="catstock" data-v="${i}">J'en ai</button></div></li>`; })}</ul>`}
+    ${c.res?.length === 0 && h`<p class="vide">Aucun produit trouvé. Essaie avec moins de mots, ou avec toutes les enseignes.</p>`}
+    <p class="fin">Produits et prix : Open Food Facts et Open Prices, remplis par des bénévoles. Un prix peut avoir changé ou être différent dans ton magasin.</p></main>${bas('produits')}`;
   },
   recettes() {
     const r = O.recettesPossibles(RECETTES, D.stock);
@@ -149,10 +160,10 @@ const E = {
     <button class="doux" data-a="exporter">Télécharger une copie de nos données</button><button class="doux" data-a="sortir">Me déconnecter</button><button class="rouge" data-a="quitter">Quitter la famille</button><button class="lien" style="color:var(--r)" data-a="supprimer">Supprimer mon compte</button></main>`;
   },
   ajout(id) {
-    const l = D.liste.find(x => 'l-' + x.id === id), dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
-    return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main>${!l && h`<button data-a="scancode">${brut(SCAN)}Scanner le produit et sa date</button>`}<form class="pousse" data-f="stock" data-v="${l?.id}">
-    ${champ('nom', 'Produit', `required maxlength="80" list="noms" autocomplete="off" placeholder="Yaourt nature" ${val(l?.nom)}`)}
-    <div class="duo">${champ('format', 'Format', `maxlength="40" autocomplete="off" placeholder="1 l, 500 g…" ${val(l?.format)}`)}${champ('quantite', 'Quantité', `required inputmode="decimal" autocomplete="off" ${val(l ? String(l.quantite).replace('.', ',') : '1')}`)}</div>
+    const l = D.liste.find(x => 'l-' + x.id === id), cat = id === 'cat' ? etat.cat.choix : null, dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
+    return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main>${!l && !cat && h`<button data-a="scancode">${brut(SCAN)}Scanner le produit et sa date</button>`}<form class="pousse" data-f="stock" data-v="${l?.id}">
+    ${champ('nom', 'Produit', `required maxlength="80" list="noms" autocomplete="off" placeholder="Yaourt nature" ${val(l?.nom ?? cat?.nom)}`)}
+    <div class="duo">${champ('format', 'Format', `maxlength="40" autocomplete="off" placeholder="1 l, 500 g…" ${val(l?.format ?? cat?.format)}`)}${champ('quantite', 'Quantité', `required inputmode="decimal" autocomplete="off" ${val(l ? String(l.quantite).replace('.', ',') : '1')}`)}</div>
     <div class="avec">${champ('peremption', 'Date de péremption', 'type="date"')}<button type="button" class="doux" data-a="scandate">${brut(SCAN)}Lire la date</button></div><p class="fin" id="aidedate">Laisse vide si le produit n'en a pas.</p>
     <label class="champ">Emplacement<select id="emplacement" name="emplacement">${LIEUX.map(([v, t]) => h`<option value="${v}" ${brut(v === etat.lieu ? 'selected' : '')}>${t}</option>`)}</select></label>
     <div class="duo">${champ('prix', 'Prix d\'un seul (€)', 'inputmode="decimal" autocomplete="off" placeholder="Facultatif"')}${champ('magasin', 'Magasin', `maxlength="60" list="magasins" autocomplete="off" placeholder="Facultatif" ${val(l && dern?.releve_le === O.jourLocal() ? D.magasin.get(dern.magasin_id) : '')}`)}</div>
@@ -195,6 +206,8 @@ const A = { // boutons
   async moins(v) { const s = sur(v, D.stock); await rpc('changer_stock', { p_id: v, p_delta: -1 }); if (s.quantite <= 1) info(`Plus de ${s.nom}.`, 'Mettre en liste', () => faire(() => rpc('ajouter_liste', { p_nom: s.nom, p_format: s.format }))); },
   async enliste(v) { const p = sur(v, D.produits); await rpc('ajouter_liste', { p_nom: p.nom, p_format: p.format }); info(`${p.nom} ajouté à la liste.`); },
   async manque(v) { const r = O.recettesPossibles([sur(v, RECETTES)], D.stock)[0]?.manque ?? sur(v, RECETTES).ing.map(i => ({ nom: i[0] })); for (const i of r) if (!D.liste.some(l => !l.coche && O.simple(l.nom) === O.simple(i.nom))) await rpc('ajouter_liste', { p_nom: i.nom }); info('C\'est dans ta liste de course.', 'Voir', () => { location.hash = 'liste'; }); },
+  async catliste(v) { const p = etat.cat.res[v]; await rpc('ajouter_liste', { p_nom: p.nom, p_format: p.format }); info(`${p.nom} est dans ta liste.`, 'Voir', () => { location.hash = 'liste'; }); },
+  catstock(v) { etat.cat.choix = etat.cat.res[v]; location.hash = 'ajout-cat'; },
   async code() { await rpc('nouveau_code'); },
   async copier(v) { try { await navigator.clipboard.writeText(v); info('Code copié.'); } catch { info('Appuie longtemps sur le code pour le copier.'); } },
   async retirer(v) { const n = D.profils.find(p => p.id === v)?.nom; if (confirm(`Retirer ${n} de la famille ? Cette personne ne verra plus rien.`)) await rpc('retirer_membre', { p_user: v }); },
@@ -230,6 +243,13 @@ const F = { // formulaires
   async creer(x) { await rpc('creer_foyer', { p_nom: x.domicile }); await rpc('nouveau_code'); location.hash = 'famille'; },
   async rejoindre(x) { const r = await rpc('rejoindre_foyer', { p_code: x.code }); if (r !== 'ok') throw { clair: r === 'invalide' ? 'Ce code n\'est pas valable. Il a peut-être expiré ou déjà servi.' : 'Trop d\'essais. Réessaie dans une heure.' }; location.hash = ''; },
   async listeplus(x) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(x.nom)); await rpc('ajouter_liste', { p_nom: p[0]?.nom ?? x.nom, p_format: p.length === 1 ? p[0].format : '' }); },
+  async catalogue(x) {
+    const c = etat.cat = { q: x.q.trim(), enseigne: x.enseigne, res: null, prix: null }, voir = () => { if (etat.cat === c && route()[0] === 'catalogue') dessiner(); };
+    const res = await chercherCatalogue(c.q, c.enseigne), prix = res.length ? prixRepandus(res.map(p => p.code)).catch(() => ({})) : {};
+    const p = await Promise.race([prix, new Promise(r => setTimeout(r, 4000))]); // on attend un peu les prix, pour montrer d'abord les produits qui en ont
+    c.res = p ? res.sort((a, b) => Math.floor(b.rang / 50) - Math.floor(a.rang / 50) || !!p[b.code] - !!p[a.code]) : res; c.prix = p ?? null; voir();
+    if (!p) prix.then(p => { c.prix = p; voir(); });
+  },
   async prix(x, v) { await rpc('noter_prix', { p_produit: v, p_magasin: x.magasin, p_prix: besoin(O.lireNombre(x.prix), 'Écris le prix comme ceci : 1,15'), p_jour: O.jourLocal() }); info('Prix noté.'); },
   async stock(x, v, f) {
     const q = besoin(O.lireNombre(x.quantite), 'La quantité doit être un nombre plus grand que 0.'), prix = x.prix.trim() ? besoin(O.lireNombre(x.prix), 'Écris le prix comme ceci : 1,15') : null;
@@ -262,7 +282,7 @@ addEventListener('online', () => actualiser());
 // ---------- Démarrage ----------
 if (db) db.auth.onAuthStateChange((ev, s) => {
   const avant = session?.user.id; session = s; if (ev === 'PASSWORD_RECOVERY') nouveauMdp = true;
-  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cherche: '', produit: null, mois: 0, lieu: 'frigo' }); dessiner(); }
+  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cat: { q: '', enseigne: '', res: null, prix: null }, cherche: '', produit: null, mois: 0, lieu: 'frigo' }); dessiner(); }
   else if (s.user.id !== avant || !D) { D = null; dessiner(); setTimeout(actualiser); } // setTimeout : pas d'appel Supabase dans ce rappel
 });
 else dessiner();

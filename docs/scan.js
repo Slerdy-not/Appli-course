@@ -1,5 +1,6 @@
 // Appareil photo : code-barres et date de péremption. Les images restent sur le téléphone, rien n'est envoyé.
 import { lireDate } from './outils.js';
+import { nommer } from './catalogue.js';
 const DOSSIER = new URL('lecteurs/', import.meta.url).href;
 const scripts = {};
 const script = f => scripts[f] ??= new Promise((ok, ko) => { const s = document.createElement('script'); s.src = DOSSIER + f; s.onload = ok; s.onerror = () => { delete scripts[f]; s.remove(); ko(Error('network')); }; document.head.append(s); });
@@ -128,8 +129,7 @@ export function scanner(etapes, surCode) {
 
 // Nom et format du produit, depuis la base ouverte Open Food Facts. Seul le numéro du code-barres est envoyé.
 export async function chercherProduit(code) {
-  const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name_fr,product_name,abbreviated_product_name_fr,generic_name_fr,quantity`, { signal: AbortSignal.timeout?.(8000), credentials: 'omit' });
+  const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name_fr,product_name,abbreviated_product_name_fr,generic_name_fr,brands,quantity`, { signal: AbortSignal.timeout?.(8000), credentials: 'omit' });
   if (r.status === 404) return null; if (!r.ok) throw Error('network');
-  const p = (await r.json()).product, long = String(p?.product_name_fr || p?.product_name || ''), nom = String(long.length > 40 ? p.generic_name_fr || p.abbreviated_product_name_fr || long : long).replace(/\s+/g, ' ').trim().slice(0, 80);
-  return nom ? { nom: nom[0].toUpperCase() + nom.slice(1), format: String(p.quantity ?? '').replace(/\s*[e℮]\s*$/, '').replace(/\s+/g, ' ').trim().slice(0, 40) } : null;
+  return nommer((await r.json()).product);
 }
