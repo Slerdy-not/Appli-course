@@ -31,13 +31,14 @@ export async function chercherProduit(code) {
   if (panne) throw panne; return null;
 }
 
-export async function chercherCatalogue(texte, enseigne) {
+// rapide : une seule page, pour la recherche pendant la saisie.
+export async function chercherCatalogue(texte, enseigne, rapide) {
   const mots = net(texte.replace(/[^\p{L}\p{N}%' -]/gu, ' ').replace(/\b(AND|OR|NOT)\b/g, ' ')).replace(/(^| )-+/g, ' ').trim(); if (!mots) return [];
   const e = ENSEIGNES.find(x => x[0] === enseigne), ou = (champ, l, pre = '') => l.map(x => `${champ}:"${pre}${x}"`).join(' OR ');
   const q = `${mots} countries:"en:france"${e ? ` AND (${ou('stores', e[1])} OR ${ou('brands', e[2], 'xx:')})` : ''}`, champs = 'code,product_name,product_name_fr,abbreviated_product_name_fr,generic_name_fr,brands,quantity';
   const page = n => lire('https://search.openfoodfacts.org/search', { q, langs: 'fr', page_size: 100, page: n, sort_by: '-unique_scans_n', fields: champs }).then(d => d?.hits ?? []);
   const releves = lire(PRIX + 'products', { product_name__like: mots, price_count__gte: 1, order_by: '-price_count', size: 100 }, 6000).then(d => d?.items ?? []);
-  const r = await Promise.allSettled([page(1), page(2), releves]); if (r[0].status === 'rejected' && r[2].status === 'rejected') throw r[0].reason;
+  const r = await Promise.allSettled([page(1), rapide ? [] : page(2), releves]); if (r[0].status === 'rejected' && r[2].status === 'rejected') throw r[0].reason;
   const [un, deux, prix] = r.map(x => x.value ?? []), ms = simple(mots).split(' ').filter(m => m.length > 1).map(m => m.replace(/s$/, '')), vus = new Set();
   return [...prix.map((p, i) => [p, 49 - i * .4, true]), ...[...un, ...deux].map((p, i) => [p, 49 - i * .24, false])].map(([p, bonus, releve]) => { const n = nommer(p); if (!n) return null; const s = simple(n.nom); return { code: String(p.code), ...n, releve, rang: ms.filter(m => s.includes(m)).length * 100 + (s.startsWith(ms[0]) ? 50 : 0) + bonus }; })
     .filter(p => { if (!p || p.rang < 100) return false; const k = simple(p.nom + ' ' + p.format); if (vus.has(k) || vus.has(p.code)) return false; vus.add(k).add(p.code); return true; }).sort((a, b) => b.rang - a.rang).slice(0, 160);

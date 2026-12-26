@@ -8,7 +8,7 @@ let ko = 0, n = 0; const v = (m, ok, d) => { n++; if (!ok) ko++; console.log(ok 
 const nav = await chromium.launch(), p = await (await nav.newContext({ ...tel, deviceScaleFactor: 2, locale: 'fr-FR', timezoneId: 'Europe/Paris' })).newPage(); p.setDefaultTimeout(8000);
 p.on('pageerror', e => err.push(e.message)); p.on('console', m => m.type() === 'error' && !/WebSocket|ws:|40\d|ERR_FAILED/.test(m.text()) && err.push(m.text())); p.on('dialog', d => d.accept());
 const aller = h => p.evaluate(h => { location.hash = h; }, h), txt = () => p.innerText('main'), bt = t => p.getByRole('button', { name: t, exact: true }).click(), onglet = t => p.locator('.defile button', { hasText: t }).click();
-const plus = async nom => { await p.fill('#nouveau', nom); await bt('Ajouter'); await p.locator('.lignes .nom', { hasText: nom }).waitFor(); };
+const plus = async nom => { await p.fill('#nouveau', nom); await bt('Ajouter'); await p.locator('.lignes:not(.trouves) .nom', { hasText: nom }).waitFor(); };
 const dis = async q => { const k = await p.locator('.bulle.moi').count(); await p.fill('#question', q); await bt('Envoyer'); await p.locator('.bulle.moi').nth(k).waitFor(); return p.locator('.bulle:not(.moi)').last().innerText(); };
 const creer = async nom => { await onglet('Nouvelle liste'); await p.fill('#nomliste', nom); await bt('Créer'); };
 try {

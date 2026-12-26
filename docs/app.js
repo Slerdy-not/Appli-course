@@ -18,7 +18,7 @@ const app = $('#app');
 const db = SUPABASE_URL ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 const TABLES = ['profils', 'foyers', 'membres', 'invitations', 'magasins', 'produits', 'stock', 'prix', 'liste', 'depenses'];
 let session = null, D = null, canal = null, nouveauMdp = false, panne = false;
-const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix', ticket: null, chat: [], liste: null, nommer: null, ranger: {} };
+const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix', ticket: null, chat: [], liste: null, nommer: null, ranger: {}, trouve: null };
 try { etat.liste = localStorage.getItem('liste'); } catch { /* stockage bloqué */ }
 const LIEUX = [['frigo', 'Frigo'], ['congelateur', 'Congélateur'], ['placard', 'Placard']];
 
@@ -98,6 +98,32 @@ const pastille = d => { const e = O.etatDate(d); return h`<span class="date d${e
 const sousNom = (...x) => x.filter(Boolean).join(', ');
 const nombre = n => Number(n).toLocaleString('fr-FR');
 const pluriel = (n, s, p) => `${n} ${n > 1 ? p : s}`;
+// Recherche de la liste : vos produits d'abord, puis ceux des magasins, au même endroit.
+function trouvailles() {
+  const t = etat.trouve; if (!t) return '';
+  const prix = p => { const l = t.prix[p.code]?.[0], f = t.france[p.code]?.[0]; return l ? [l.prix, sousNom(l.magasin, l.ville, `${nombre(Math.max(1, Math.round(l.km)))} km`)] : f ? [f.prix, `${f.magasin}, en France`] : null; };
+  const ligne = (v, p, x) => h`<li><button type="button" class="prise" data-a="prendre" data-v="${v}" aria-label="Ajouter ${sousNom(p.nom, p.format)}"><span class="pousse"><span class="nom">${p.nom}</span><span class="fin">${sousNom(p.format, x?.[1])}</span></span>${x && h`<b class="val">${O.euros(x[0])}</b>`}<span class="signe" aria-hidden="true">+</span></button></li>`;
+  const res = t.res?.slice(0, t.montre) ?? [], n = t.chez.length + res.length;
+  return h`${n > 0 && h`<ul class="lignes trouves">${t.chez.map(p => { const d = D.derniers.get(p.id)?.[0]; return ligne('p-' + p.id, p, d && [d.prix, D.magasin.get(d.magasin_id)]); })}${res.map((p, i) => ligne('c-' + i, p, prix(p)))}</ul>`}
+  <p class="fin" role="status">${t.erreur ? 'Les produits des magasins ne répondent pas. Tu peux quand même appuyer sur Ajouter.' : !t.res ? 'Recherche des produits…' : !n ? 'Aucun produit trouvé. Appuie sur Ajouter pour le noter tel quel.' : t.res.length ? `Prix relevés par des bénévoles, ${etat.zone.moi ? 'autour de toi' : 'en région parisienne'} si possible. Ils peuvent avoir changé.` : ''}</p>
+  ${t.res?.length > t.montre && h`<button type="button" class="doux" data-a="plustrouves">Voir plus de produits</button>`}`;
+}
+const montrerTrouves = () => { const z = $('#trouves'); if (z) z.innerHTML = ech(trouvailles()); };
+const dejaCherche = new Map(); let attenteRecherche;
+function chercherPourListe(q) {
+  clearTimeout(attenteRecherche); q = q.trim(); if (q.length < 2) { etat.trouve = null; montrerTrouves(); return; }
+  const mots = O.simple(q).split(' '), t = etat.trouve = { q, chez: D.produits.filter(p => mots.every(m => O.simple(p.nom).includes(m))).slice(0, 5), res: q.length < 3 ? [] : null, prix: {}, france: {}, montre: 8, erreur: false }; montrerTrouves();
+  if (q.length >= 3) attenteRecherche = setTimeout(async () => { // pas une recherche à chaque lettre
+    const voir = () => { if (etat.trouve === t) montrerTrouves(); }, cle = O.simple(q);
+    try {
+      if (!dejaCherche.has(cle)) dejaCherche.set(cle, await chercherCatalogue(q, '', true));
+      const la = new Set(t.chez.map(p => O.simple(`${p.nom} ${p.format}`))); t.res = dejaCherche.get(cle).filter(p => !la.has(O.simple(`${p.nom} ${p.format}`))).slice(0, 40); voir(); if (etat.trouve !== t) return;
+      const codes = t.res.map(p => p.code); t.prix = await prixReleves(codes, etat.zone).catch(() => ({})); voir(); if (etat.trouve !== t) return;
+      t.france = await prixReleves(codes.filter(c => !t.prix[c]), null).catch(() => ({})); voir();
+    } catch { t.erreur = true; t.res ??= []; voir(); }
+  }, 600);
+}
+function finRecherche() { clearTimeout(attenteRecherche); etat.trouve = null; }
 const suggestions = () => h`<datalist id="noms">${[...new Set(D.produits.map(p => p.nom))].map(n => h`<option value="${n}"></option>`)}</datalist><datalist id="magasins">${D.magasins.map(m => h`<option value="${m.nom}"></option>`)}</datalist>`;
 
 const SCAN = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="margin-right:8px;flex:none"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M8 8v8M12 8v8M16 8v8"/></svg>';
@@ -138,8 +164,8 @@ const E = {
   },
   liste() {
     const cl = O.meilleurMagasin(D.liste, D.derniers), m = cl[0], faits = D.liste.filter(l => l.coche);
-    return h`${tete('fj', 'Liste de course', `${pluriel(D.liste.length, 'produit', 'produits')}, partagés avec la famille`)}<main>${choixListe()}
-    <form class="ajout" data-f="listeplus"><input id="nouveau" name="nom" aria-label="Ajouter un produit" list="noms" required maxlength="80" autocomplete="off" placeholder="Ajouter un produit"><button>Ajouter</button></form>${suggestions()}<a class="bouton doux" href="#catalogue">Chercher dans les enseignes</a>
+    return h`${tete('fj', 'Liste de course', `${pluriel(D.liste.length, 'produit, partagé', 'produits, partagés')} avec la famille`)}<main>${choixListe()}
+    <form class="ajout" data-f="listeplus"><input id="nouveau" name="nom" aria-label="Chercher ou ajouter un produit" enterkeyhint="done" required maxlength="80" autocomplete="off" placeholder="Chercher ou ajouter un produit" ${brut(val(etat.trouve?.q ?? ''))}><button>Ajouter</button></form><div id="trouves">${trouvailles()}</div>
     ${D.liste.length ? h`<ul class="lignes pousse">${D.liste.map(l => { const p = D.derniers.get(l.produit_id)?.[0]; return h`<li class="${l.coche && 'fait'}"><label><input type="checkbox" id="c-${l.id}" data-a="cocher" data-v="${l.id}" ${brut(l.coche ? 'checked' : '')}><span><span class="nom">${l.nom}</span><span class="fin">${l.format ? `${nombre(l.quantite)} × ${l.format}` : `Quantité : ${nombre(l.quantite)}`}</span></span></label><span class="val">${p ? O.euros(p.prix * l.quantite) : ''}</span><button class="croix" data-a="oterliste" data-v="${l.id}" aria-label="Retirer ${l.nom}">×</button></li>`; })}</ul>` : h`<p class="vide pousse">Ta liste est vide. Ajoute ce qu'il te faut, toute la famille le verra.</p>`}
     ${faits.length > 0 && h`<a class="bouton" href="#ranger">Ranger mes achats (${faits.length})</a>`}
     ${m && h`<section class="carte fv rang" style="flex-direction:row"><span>${m.complet ? 'Le moins cher pour cette liste' : 'Magasin où tu connais le plus de prix'}<br><b style="font-size:20px">${D.magasin.get(m.magasin)}</b><br><span style="font-size:14px">${m.connus === D.liste.length ? 'Tous les prix sont connus' : `Prix connus pour ${m.connus} produit${m.connus > 1 ? 's' : ''} sur ${D.liste.length}`}</span></span><b style="font-size:26px;white-space:nowrap">${O.euros(m.total)}</b></section>`}${etat.liste && h`<div class="duo"><button class="doux" data-a="nommer" data-v="${etat.liste}">Renommer</button><button class="rouge" data-a="finliste">Supprimer la liste</button></div>`}</main>${bas('liste')}`;
@@ -250,6 +276,10 @@ function dessiner() {
 // ---------- Actions ----------
 const sur = (id, liste) => liste.find(x => x.id === id);
 const A = { // boutons
+  async prendre(v) {
+    const t = etat.trouve, p = v[0] === 'p' ? sur(v.slice(2), D.produits) : t.res[v.slice(2)]; await mettreEnListe(p.nom, p.format); finRecherche(); info(`${p.nom} est dans ${dansListe()}.`);
+  },
+  plustrouves() { etat.trouve.montre += 16; montrerTrouves(); },
   liste(v) { choisirListe(v); dessiner(); document.querySelector('.defile [aria-pressed=true]')?.scrollIntoView({ inline: 'center', block: 'nearest' }); },
   nommer(v) { etat.nommer = v; dessiner(); $('#nomliste').focus(); }, pasnommer() { etat.nommer = null; dessiner(); },
   async finliste() { const id = etat.liste, n = D.liste.length; if (!confirm(`Supprimer la liste « ${nomListe(id)} »${n ? ` et ${n > 1 ? `ses ${n} produits` : 'son produit'}` : ''} pour toute la famille ?`)) return; await appel(db.from('listes').delete().eq('id', id)); choisirListe(null); info('Liste supprimée.'); },
@@ -396,7 +426,7 @@ const F = { // formulaires
     if (v) { await appel(db.from('listes').update({ nom }).eq('id', v)); etat.nommer = null; return; }
     await appel(db.from('listes').insert({ nom })); await charger(); choisirListe(D.listes.find(l => l.nom === nom)?.id); document.activeElement?.blur(); info(`Liste « ${nom} » créée. Ajoute ses produits.`);
   },
-  async listeplus(x) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(x.nom)); await mettreEnListe(p[0]?.nom ?? x.nom, p.length === 1 ? p[0].format : ''); },
+  async listeplus(x) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(x.nom)); await mettreEnListe(p[0]?.nom ?? x.nom, p.length === 1 ? p[0].format : ''); finRecherche(); },
   async catalogue(x) { etat.zone.km = +x.km; etat.cat = { q: x.q.trim(), enseigne: x.enseigne, res: null, prix: null, montre: 20 }; await remplir(); },
   async prix(x, v) { await rpc('noter_prix', { p_produit: v, p_magasin: x.magasin, p_prix: besoin(O.lireNombre(x.prix), 'Écris le prix comme ceci : 1,15'), p_jour: O.jourLocal() }); info('Prix noté.'); },
   async stock(x, v, f) {
@@ -440,7 +470,7 @@ const F = { // formulaires
 async function faire(f) { try { await f(); } catch (e) { info(expliquer(e)); } if (session) await actualiser(); }
 app.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; const { a, v } = b.dataset;
-  if (['compte', 'lieu', 'mois', 'produit', 'copier', 'exporter', 'tri', 'plusde', 'oterticket', 'autre'].includes(a)) return A[a](v);
+  if (['compte', 'lieu', 'mois', 'produit', 'copier', 'exporter', 'tri', 'plusde', 'plustrouves', 'oterticket', 'autre'].includes(a)) return A[a](v);
   if (b.tagName === 'BUTTON') b.disabled = true; await faire(() => A[a](v)); if (b.isConnected) b.disabled = false;
 });
 app.addEventListener('submit', async e => {
@@ -450,6 +480,7 @@ app.addEventListener('submit', async e => {
   catch (x) { const m = x?.clair ?? expliquer(x); if (err) { err.textContent = m; err.hidden = false; } else info(m); } finally { b.disabled = false; }
 });
 app.addEventListener('input', e => { // recherche, et format repris du produit connu
+  if (e.target.id === 'nouveau') chercherPourListe(e.target.value);
   if (e.target.id === 'cherche') { etat.cherche = e.target.value; const p = e.target.selectionStart; dessiner(); const c = $('#cherche'); c.focus(); c.setSelectionRange(p, p); }
   if (e.target.id === 'nom' && /^\s*(\d\s*){8,13}$/.test(e.target.value) && O.bonCode(e.target.value.replace(/\s/g, ''))) { const c = e.target.value.replace(/\s/g, ''), k = codes()[c]; remplirCode(e.target.form, c, k ? Promise.resolve(k) : chercherProduit(c).catch(() => undefined)); return; } // numéro du code-barres écrit à la main
   if (e.target.id === 'nom' && $('#format') && !$('#format').value) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(e.target.value)); if (p.length === 1) $('#format').value = p[0].format; }
@@ -465,14 +496,14 @@ app.addEventListener('change', async e => {
   if (x.type !== 'file' || !x.files.length) return; const f = [...x.files]; x.value = ''; x.disabled = true;
   if (x.id.startsWith('phototicket')) await lireTickets(f); else if (x.id.startsWith('photoproduit')) await lireProduit(f[0]); x.disabled = false;
 });
-addEventListener('hashchange', () => { dessiner(); if (location.hash === '#ajout-scan') { history.replaceState(null, '', '#ajout'); faire(A.scancode); } });
+addEventListener('hashchange', () => { finRecherche(); dessiner(); if (location.hash === '#ajout-scan') { history.replaceState(null, '', '#ajout'); faire(A.scancode); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) actualiser(); });
 addEventListener('online', () => actualiser());
 
 // ---------- Démarrage ----------
 if (db) db.auth.onAuthStateChange((ev, s) => {
   const avant = session?.user.id; session = s; if (ev === 'PASSWORD_RECOVERY') nouveauMdp = true;
-  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, ticket: null, chat: [], cherche: '', produit: null, mois: 0, lieu: 'frigo', ranger: {}, nommer: null }); dessiner(); }
+  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, ticket: null, chat: [], cherche: '', produit: null, mois: 0, lieu: 'frigo', ranger: {}, nommer: null, trouve: null }); dessiner(); }
   else if (s.user.id !== avant || !D) { D = null; dessiner(); setTimeout(actualiser); } // setTimeout : pas d'appel Supabase dans ce rappel
 });
 else dessiner();
