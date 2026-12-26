@@ -1,0 +1,246 @@
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import RECETTES from './recettes.js';
+import { DESSINS, ICONES } from './dessins.js';
+import * as O from './outils.js';
+
+// ---------- Affichage sûr : tout texte inséré dans h`` est échappé ----------
+class Brut { constructor(s) { this.s = s; } toString() { return this.s; } }
+const brut = s => new Brut(s);
+const ech = v => v instanceof Brut ? v.s : Array.isArray(v) ? v.map(ech).join('') : v == null || v === false ? '' : String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const h = (s, ...v) => brut(s.reduce((a, x, i) => a + ech(v[i - 1]) + x));
+const $ = s => document.querySelector(s);
+const app = $('#app');
+
+const db = SUPABASE_URL ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+const TABLES = ['profils', 'foyers', 'membres', 'invitations', 'magasins', 'produits', 'stock', 'prix', 'liste', 'depenses'];
+let session = null, D = null, canal = null, nouveauMdp = false, panne = false;
+const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0 };
+const LIEUX = [['frigo', 'Frigo'], ['congelateur', 'Congélateur'], ['placard', 'Placard']];
+
+// ---------- Messages ----------
+let minuteur;
+function info(texte, bouton, action) {
+  clearTimeout(minuteur); const z = $('#info'); z.replaceChildren(); if (!texte) return;
+  const d = document.createElement('div'), t = document.createElement('span'); t.textContent = texte; d.append(t);
+  if (bouton) { const b = document.createElement('button'); b.textContent = bouton; b.onclick = () => { info(); action(); }; d.append(b); }
+  z.append(d); minuteur = setTimeout(() => info(), bouton ? 8000 : 4500);
+}
+const MESSAGES = [
+  [/already registered|already_exists/i, 'Cette adresse a déjà un compte. Connecte-toi.'], [/invalid login|invalid_credentials/i, 'Adresse mail ou mot de passe incorrect.'],
+  [/not confirmed/i, 'Confirme d\'abord ton adresse avec le lien reçu par mail.'], [/password/i, 'Ce mot de passe est trop simple. Choisis-en un plus long.'],
+  [/rate limit|too many/i, 'Trop d\'essais. Attends quelques minutes.'], [/deja_en_famille/, 'Tu fais déjà partie d\'une famille.'], [/interdit/, 'Seul le responsable peut faire ça.'],
+  [/fetch|network|load failed/i, 'Pas de connexion. Rien n\'a été enregistré.'], [/invalid.*email|email.*invalid/i, 'Cette adresse mail n\'est pas valide.']];
+const expliquer = e => (MESSAGES.find(([r]) => r.test(`${e?.code ?? ''} ${e?.message ?? e}`)) ?? [0, 'Ça n\'a pas marché. Réessaie dans un instant.'])[1];
+async function appel(p) { const { data, error } = await p; if (error) throw error; return data; }
+const rpc = (f, a) => appel(db.rpc(f, a));
+
+// ---------- Données ----------
+async function toutLire(t) { // par pages de 1000, la limite de Supabase
+  const r = []; for (;;) { const p = await appel(db.from(t).select('*').range(r.length, r.length + 999)); r.push(...p); if (p.length < 1000) return r; }
+}
+let lecture = null, relire = false;
+function charger() {
+  if (lecture) { relire = true; return lecture; }
+  return lecture = (async () => { do {
+    relire = false;
+    const r = await Promise.all(TABLES.map(toutLire)); if (!session) return;
+    const d = Object.fromEntries(TABLES.map((t, i) => [t, r[i]]));
+    d.produit = new Map(d.produits.map(p => [p.id, p])); d.magasin = new Map(d.magasins.map(m => [m.id, m.nom]));
+    d.stock = d.stock.map(s => ({ ...s, quantite: Number(s.quantite), nom: d.produit.get(s.produit_id)?.nom ?? '', format: d.produit.get(s.produit_id)?.format ?? '' })).sort(O.parDate);
+    d.liste = d.liste.map(l => ({ ...l, quantite: Number(l.quantite), nom: d.produit.get(l.produit_id)?.nom ?? '', format: d.produit.get(l.produit_id)?.format ?? '' })).sort((a, b) => a.ajoute_le.localeCompare(b.ajoute_le));
+    d.derniers = O.derniersPrix(d.prix); d.moi = d.membres.find(m => m.user_id === session.user.id); d.foyer = d.foyers[0];
+    D = d; panne = false;
+  } while (relire); })().finally(() => { lecture = null; });
+}
+async function actualiser() {
+  if (!session) return;
+  try { await charger(); } catch (e) { if (!D) { panne = true; dessiner(); } else info(expliquer(e)); return; }
+  ecouter(); const a = document.activeElement; // ne jamais effacer ce que la personne est en train d'écrire
+  if (!(app.contains(a) && a.matches('input:not([type=checkbox]),select')) && !['ajout', 'depense'].includes(route()[0])) dessiner();
+}
+function ecouter() {
+  const f = D?.foyer?.id; if (canal?.foyer === f) return;
+  if (canal) { db.removeChannel(canal.c); canal = null; } if (!f) return;
+  const c = db.channel('foyer-' + f); let t;
+  for (const table of ['stock', 'liste', 'prix', 'membres', 'depenses']) c.on('postgres_changes', { event: '*', schema: 'public', table }, () => { clearTimeout(t); t = setTimeout(actualiser, 300); });
+  c.subscribe(); canal = { foyer: f, c };
+}
+
+// ---------- Morceaux d'écran ----------
+const tete = (c, titre, sous, retour) => h`<header class="${c}">${retour && h`<a class="retour" href="#${retour[0]}">${brut('<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>')}${retour[1]}</a>`}<h1>${titre}</h1><p>${sous}</p></header>`;
+const bas = ici => h`<nav class="bas" aria-label="Onglets">${[['home', 'Accueil', ''], ['liste', 'Liste', 'liste'], ['frigo', 'Frigo', 'frigo'], ['prod', 'Produits', 'produits'], ['rec', 'Recettes', 'recettes']].map(([i, l, r]) => h`<a href="#${r}"${brut(r === ici ? ' aria-current="page"' : '')}>${brut(ICONES[i])}${l}</a>`)}</nav>`;
+const onglets = (nom, liste, actif) => h`<div class="onglets">${liste.map(([v, l]) => h`<button type="button" data-a="${nom}" data-v="${v}" aria-pressed="${v === actif}">${l}</button>`)}</div>`;
+const champ = (id, l, attr = '', aide) => h`<label class="champ">${l}<input id="${id}" name="${id}" ${brut(attr)}>${aide && h`<span class="fin">${aide}</span>`}</label>`;
+const val = v => `value="${ech(v ?? '')}"`;
+const pastille = d => { const e = O.etatDate(d); return h`<span class="date d${e.niveau}">${e.texte}</span>`; };
+const sousNom = (...x) => x.filter(Boolean).join(', ');
+const nombre = n => Number(n).toLocaleString('fr-FR');
+const pluriel = (n, s, p) => `${n} ${n > 1 ? p : s}`;
+const suggestions = () => h`<datalist id="noms">${[...new Set(D.produits.map(p => p.nom))].map(n => h`<option value="${n}"></option>`)}</datalist><datalist id="magasins">${D.magasins.map(m => h`<option value="${m.nom}"></option>`)}</datalist>`;
+
+// ---------- Écrans ----------
+const E = {
+  compte() {
+    const n = etat.compte === 0;
+    return h`<header class="fv rang"><div><h1>Bienvenue</h1><p>Tes courses, ton frigo et tes recettes au même endroit</p></div>${brut(DESSINS.Frigo)}</header>
+    <main>${onglets('compte', [[0, 'Créer un compte'], [1, 'Se connecter']], etat.compte)}
+    <form data-f="${n ? 'inscrire' : 'connecter'}">${n && champ('nom', 'Nom', 'required maxlength="60" autocomplete="name" placeholder="Ton nom"')}
+    ${champ('mail', 'Adresse mail', 'type="email" required autocomplete="email" autocapitalize="none" placeholder="nom@exemple.fr"')}
+    ${n ? champ('mdp', 'Mot de passe', 'type="password" required minlength="10" autocomplete="new-password"', 'Au moins 10 caractères') : champ('mdp', 'Mot de passe', 'type="password" required autocomplete="current-password"')}
+    <p class="erreur" role="alert" hidden></p><button>${n ? 'Créer mon compte' : 'Me connecter'}</button></form>
+    ${!n && h`<button class="lien" data-a="oubli">Mot de passe oublié</button>`}</main>`;
+  },
+  mdp: () => h`${tete('fv', 'Nouveau mot de passe', 'Choisis un mot de passe que tu n\'utilises pas ailleurs')}<main><form data-f="changermdp">${champ('mdp', 'Mot de passe', 'type="password" required minlength="10" autocomplete="new-password"', 'Au moins 10 caractères')}<p class="erreur" role="alert" hidden></p><button>Enregistrer</button></form></main>`,
+  choix: () => h`${tete('fv', 'Ta famille', 'Un domicile partage le même frigo et la même liste')}<main>
+    <section class="carte fj"><h2>J'ai reçu un code</h2><form data-f="rejoindre">${champ('code', 'Code famille', 'required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="XXXX-XXXX"')}<p class="erreur" role="alert" hidden></p><button>Rejoindre la famille</button></form></section>
+    <section class="carte fb"><h2>Je crée ma famille</h2><form data-f="creer">${champ('domicile', 'Nom du domicile', 'required maxlength="60" placeholder="La maison"')}<p class="erreur" role="alert" hidden></p><button>Créer et obtenir un code</button></form></section>
+    <button class="lien" data-a="sortir">Me déconnecter</button></main>`,
+  accueil() {
+    const u = D.stock.filter(s => s.peremption).slice(0, 3), rec = O.recettesPossibles(RECETTES, D.stock), dep = O.depensesDuMois(D.depenses, O.mois(O.jourLocal()));
+    const reste = D.liste.filter(l => !l.coche).length;
+    const tuile = (r, c, d, t, s) => h`<a class="${c}" href="#${r}">${brut(DESSINS[d])}<span><b>${t}</b><small>${s}</small></span></a>`;
+    return h`<header class="fv"><div class="rang"><h1>${D.foyer.nom}</h1><a class="bouton clair" href="#famille">Ma famille</a></div>
+    <section class="carte blanc" style="margin-top:18px"><h2>À manger en premier</h2>${u.length ? h`<ul style="display:grid;gap:10px">${u.map(s => h`<li class="rang"><span style="font-weight:500">${s.nom}</span>${pastille(s.peremption)}</li>`)}</ul>` : h`<p>Rien pour l'instant. Ajoute les produits de ton frigo avec leur date.</p><a class="bouton" href="#ajout">Ajouter un produit</a>`}</section></header>
+    <main><nav class="tuiles" aria-label="Onglets">${tuile('liste', 'fj', 'Liste', 'Liste de course', reste ? `${pluriel(reste, 'produit', 'produits')} à acheter` : 'Rien à acheter')}${tuile('frigo', 'fb', 'Frigo', 'Frigo', D.stock.length ? pluriel(D.stock.length, 'produit restant', 'produits restants') : 'Vide')}${tuile('produits', 'fc', 'Produits', 'Produits', 'Prix par magasin')}${tuile('recettes', 'ft', 'Recettes', 'Recette possible', rec.length ? `${pluriel(rec.length, 'idée', 'idées')} avec tes restes` : 'Selon tes restes')}</nav>
+    <a class="carte fv rang" style="flex-direction:row;text-decoration:none" href="#depenses"><span><b style="font-size:20px">Dépenses du mois</b><br>${O.nomMois(O.mois(O.jourLocal()))}</span><b style="font-size:26px;white-space:nowrap">${O.euros(dep.total)}</b></a></main>`;
+  },
+  liste() {
+    const cl = O.meilleurMagasin(D.liste, D.derniers), m = cl[0], faits = D.liste.filter(l => l.coche);
+    return h`${tete('fj', 'Liste de course', `${pluriel(D.liste.length, 'produit', 'produits')}, partagés avec la famille`)}<main>
+    <form class="ajout" data-f="listeplus"><input id="nouveau" name="nom" aria-label="Ajouter un produit" list="noms" required maxlength="80" autocomplete="off" placeholder="Ajouter un produit"><button>Ajouter</button></form>${suggestions()}
+    ${D.liste.length ? h`<ul class="lignes pousse">${D.liste.map(l => { const p = D.derniers.get(l.produit_id)?.[0]; return h`<li class="${l.coche && 'fait'}"><label><input type="checkbox" id="c-${l.id}" data-a="cocher" data-v="${l.id}" ${brut(l.coche ? 'checked' : '')}><span><span class="nom">${l.nom}</span><span class="fin">${l.format ? `${nombre(l.quantite)} × ${l.format}` : `Quantité : ${nombre(l.quantite)}`}</span></span></label><span class="val">${p ? O.euros(p.prix * l.quantite) : ''}</span><button class="croix" data-a="oterliste" data-v="${l.id}" aria-label="Retirer ${l.nom}">×</button></li>`; })}</ul>` : h`<p class="vide pousse">Ta liste est vide. Ajoute ce qu'il te faut, toute la famille le verra.</p>`}
+    ${faits.length > 0 && h`<a class="bouton" href="#ajout-l-${faits[0].id}">Ranger mes achats (${faits.length})</a>`}
+    ${m && h`<section class="carte fv rang" style="flex-direction:row"><span>${m.complet ? 'Le moins cher pour cette liste' : 'Magasin où tu connais le plus de prix'}<br><b style="font-size:20px">${D.magasin.get(m.magasin)}</b><br><span style="font-size:14px">${m.connus === D.liste.length ? 'Tous les prix sont connus' : `Prix connus pour ${m.connus} produit${m.connus > 1 ? 's' : ''} sur ${D.liste.length}`}</span></span><b style="font-size:26px;white-space:nowrap">${O.euros(m.total)}</b></section>`}</main>${bas('liste')}`;
+  },
+  frigo() {
+    const s = D.stock.filter(x => x.emplacement === etat.lieu);
+    return h`${tete('fb', 'Frigo', 'Ce qui reste, du plus urgent au moins urgent')}<main>${onglets('lieu', LIEUX, etat.lieu)}
+    ${s.length ? h`<ul class="lignes pousse">${s.map(x => h`<li><span class="pousse"><span class="nom">${x.nom}</span>${pastille(x.peremption)} <span class="fin">${x.format}</span></span><button class="rond" data-a="moins" data-v="${x.id}" aria-label="Retirer un : ${x.nom}">−</button><span class="qte">${nombre(x.quantite)}</span><button class="rond" data-a="plus" data-v="${x.id}" aria-label="Ajouter un : ${x.nom}">+</button></li>`)}</ul>` : h`<p class="vide pousse">Rien ici pour l'instant.</p>`}
+    <a class="bouton" href="#ajout">Ajouter un produit et sa date</a></main>${bas('frigo')}`;
+  },
+  produits() {
+    const q = O.simple(etat.cherche), ps = D.produits.filter(p => O.simple(p.nom).includes(q)).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+    return h`${tete('fc', 'Produits', 'Compare les prix entre tes magasins')}<main><input id="cherche" type="search" aria-label="Chercher un produit" placeholder="Chercher un produit" ${brut(val(etat.cherche))}>
+    ${ps.length ? h`<ul style="display:grid;gap:12px">${ps.map(p => {
+      const px = D.derniers.get(p.id) ?? [], max = Math.max(...px.map(x => x.prix)), ouvert = etat.produit === p.id, reste = D.stock.filter(s => s.produit_id === p.id).reduce((a, s) => a + s.quantite, 0);
+      return h`<li class="carte bord"><button class="produit" data-a="produit" data-v="${p.id}" aria-expanded="${ouvert}"><span><span class="nom">${p.nom}</span><span class="fin">${sousNom(p.format, px[0] ? `moins cher chez ${D.magasin.get(px[0].magasin)}` : 'aucun prix noté')}</span></span><span class="val">${px[0] ? O.euros(px[0].prix) : ''}</span></button>
+      ${ouvert && h`<p class="fin">${reste ? `Il en reste ${nombre(reste)} à la maison` : 'Il n\'en reste plus à la maison'}</p>${px.length > 0 && h`<ul style="display:grid;gap:12px">${px.map((x, i) => h`<li class="${i === 0 && 'top'}"><span class="rang"><span>${D.magasin.get(x.magasin)}${i === 0 && px.length > 1 && ' · le moins cher'}</span><span>${O.euros(x.prix)}</span></span><span class="barre" style="display:block"><i style="width:${x.prix / max * 100}%"></i></span><span class="fin" style="font-weight:400">Relevé le ${O.dateCourte(x.le)}${O.joursRestants(x.le) < -60 && ', à vérifier'}</span></li>`)}</ul>`}
+      <form data-f="prix" data-v="${p.id}"><div class="duo">${champ('magasin', 'Magasin', 'required maxlength="60" list="magasins" autocomplete="off"')}${champ('prix', 'Prix (€)', 'required inputmode="decimal" autocomplete="off" placeholder="1,15"')}</div><p class="erreur" role="alert" hidden></p><div class="duo"><button>Noter ce prix</button><button type="button" class="doux" data-a="enliste" data-v="${p.id}">Mettre en liste</button></div></form>`}</li>`; })}</ul>${suggestions()}`
+      : h`<p class="vide">${q ? 'Aucun produit ne correspond.' : 'Tes produits apparaîtront ici dès que tu en ajoutes un à la liste ou au frigo.'}</p>`}</main>${bas('produits')}`;
+  },
+  recettes() {
+    const r = O.recettesPossibles(RECETTES, D.stock);
+    return h`${tete('ft', 'Recette possible', 'Avec ce qui périme en premier')}<main>${r.length ? r.map(x => h`<article class="carte bord"><div><h2>${x.nom}</h2><p class="fin">${x.t} min, ${pluriel(x.p, 'personne', 'personnes')}</p></div>${x.urgents.length > 0 && h`<p>À utiliser vite : ${[...new Set(x.urgents.map(i => i.nom.toLowerCase()))].join(', ')}.</p>`}<div class="rang"><span style="font-weight:500">${x.manque.length ? 'Il manque : ' + x.manque.map(i => i.nom.toLowerCase()).join(', ') : 'Tu as tout'}</span><a class="bouton ${x.manque.length && 'doux'}" href="#recette-${x.id}">Voir</a></div></article>`) : h`<p class="vide">Ajoute des produits à ton frigo ou à ton placard pour voir des idées de recettes.</p><a class="bouton" href="#ajout">Ajouter un produit</a>`}</main>${bas('recettes')}`;
+  },
+  recette(id) {
+    const r = RECETTES.find(x => x.id === id); if (!r) return E.recettes();
+    const x = O.recettesPossibles([r], D.stock)[0] ?? { ings: r.ing.map(i => ({ nom: i[0], q: i[1] })), manque: r.ing.map(i => ({ nom: i[0] })) };
+    return h`${tete('ft', r.nom, `${r.t} min, ${pluriel(r.p, 'personne', 'personnes')}`, ['recettes', 'Recettes'])}<main><h2>Ingrédients</h2><ul class="lignes">${x.ings.map(i => h`<li><span class="pousse"><span class="nom">${i.nom}</span><span class="fin">${i.q}</span></span>${i.stock ? pastille(i.stock.peremption) : h`<span class="erreur">À acheter</span>`}</li>`)}</ul>
+    ${x.manque.length > 0 && h`<button class="doux" data-a="manque" data-v="${r.id}">Ajouter ce qui manque à la liste</button>`}<h2>Préparation</h2><ol>${r.et.map(e => h`<li>${e}</li>`)}</ol><p class="fin">Sel, poivre et huile ne sont pas comptés. Pense à retirer du frigo ce que tu as utilisé.</p></main>${bas('recettes')}`;
+  },
+  famille() {
+    const moi = D.moi, c = D.invitations.find(i => !i.utilise_le && new Date(i.expire_le) > new Date()), nom = id => D.profils.find(p => p.id === id)?.nom ?? 'Sans nom';
+    return h`${tete('fv', 'Ma famille', `${D.foyer.nom}, ${pluriel(D.membres.length, 'membre', 'membres')}`, ['', 'Accueil'])}<main>
+    <section class="carte fj"><h2>Code à donner</h2>${c ? h`<p class="code">${c.code.slice(0, 4)}-${c.code.slice(4)}</p><p style="font-size:15px">Il sert pour une seule personne et reste valable jusqu'au ${O.dateCourte(O.jourLocal(new Date(c.expire_le)))}</p><div class="duo"><button data-a="copier" data-v="${c.code.slice(0, 4)}-${c.code.slice(4)}">Copier</button><button class="clair" data-a="code">Nouveau code</button></div>` : h`<p>Crée un code et donne-le à la personne qui vit avec toi.</p><button data-a="code">Créer un code</button>`}</section>
+    <section class="pousse"><h2>Membres</h2><ul class="lignes">${[...D.membres].sort((a, b) => a.rejoint_le.localeCompare(b.rejoint_le)).map(m => h`<li><span class="pastille" aria-hidden="true">${[...nom(m.user_id)][0].toUpperCase()}</span><span class="nom pousse">${nom(m.user_id)}${m.user_id === moi.user_id && ' (toi)'}</span><span class="fin">${m.role === 'responsable' ? 'Responsable' : 'Membre'}</span>${moi.role === 'responsable' && m.user_id !== moi.user_id && h`<button class="croix" data-a="retirer" data-v="${m.user_id}" aria-label="Retirer ${nom(m.user_id)}">×</button>`}</li>`)}</ul></section>
+    <button class="doux" data-a="exporter">Télécharger une copie de nos données</button><button class="doux" data-a="sortir">Me déconnecter</button><button class="rouge" data-a="quitter">Quitter la famille</button><button class="lien" style="color:var(--r)" data-a="supprimer">Supprimer mon compte</button></main>`;
+  },
+  ajout(id) {
+    const l = D.liste.find(x => 'l-' + x.id === id), dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
+    return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main><form class="pousse" data-f="stock" data-v="${l?.id}">
+    ${champ('nom', 'Produit', `required maxlength="80" list="noms" autocomplete="off" placeholder="Yaourt nature" ${val(l?.nom)}`)}
+    <div class="duo">${champ('format', 'Format', `maxlength="40" autocomplete="off" placeholder="1 l, 500 g…" ${val(l?.format)}`)}${champ('quantite', 'Quantité', `required inputmode="decimal" autocomplete="off" ${val(l ? String(l.quantite).replace('.', ',') : '1')}`)}</div>
+    ${champ('peremption', 'Date de péremption', 'type="date"', 'Laisse vide si le produit n\'en a pas')}
+    <label class="champ">Emplacement<select id="emplacement" name="emplacement">${LIEUX.map(([v, t]) => h`<option value="${v}" ${brut(v === etat.lieu ? 'selected' : '')}>${t}</option>`)}</select></label>
+    <div class="duo">${champ('prix', 'Prix d\'un seul (€)', 'inputmode="decimal" autocomplete="off" placeholder="Facultatif"')}${champ('magasin', 'Magasin', `maxlength="60" list="magasins" autocomplete="off" placeholder="Facultatif" ${val(l && dern?.releve_le === O.jourLocal() ? D.magasin.get(dern.magasin_id) : '')}`)}</div>
+    <p class="fin">Le prix sert à comparer les magasins et s'ajoute à tes dépenses du mois.</p><p class="erreur" role="alert" hidden></p><button>${l ? 'Ranger' : 'Ajouter'}</button></form>${suggestions()}</main>`;
+  },
+  depenses() {
+    const auj = O.jourLocal(), m = O.mois(auj, etat.mois), d = O.depensesDuMois(D.depenses, m), av = O.depensesDuMois(D.depenses, O.mois(auj, etat.mois - 1)), max = d.magasins[0]?.total, ec = Math.round((d.total - av.total) * 100) / 100;
+    return h`${tete('fv', 'Dépenses du mois', 'Pour toute la famille', ['', 'Accueil'])}<main><div class="rang"><button class="rond" data-a="mois" data-v="-1" aria-label="Mois précédent">‹</button><h2>${O.nomMois(m)}</h2><button class="rond" data-a="mois" data-v="1" aria-label="Mois suivant" ${brut(etat.mois >= 0 ? 'disabled' : '')}>›</button></div>
+    <section class="carte fj"><p class="gros">${O.euros(d.total)}</p>${av.total > 0 && h`<p>${ec === 0 ? 'Autant qu\'en' : `${O.euros(Math.abs(ec))} de ${ec > 0 ? 'plus' : 'moins'} qu'en`} ${O.nomMois(O.mois(auj, etat.mois - 1))}${etat.mois === 0 && ' (mois entier)'}</p>`}</section>
+    ${d.magasins.length > 0 && h`<section><h2 style="margin-bottom:12px">Par magasin</h2><ul style="display:grid;gap:12px">${d.magasins.map(x => h`<li class="top"><span class="rang"><span>${x.nom}</span><span>${O.euros(x.total)}</span></span><span class="barre" style="display:block"><i style="width:${x.total / max * 100}%"></i></span></li>`)}</ul></section>`}
+    <a class="bouton" href="#depense">Ajouter une dépense</a>
+    <section><h2>Détail</h2>${d.lignes.length ? h`<ul class="lignes">${d.lignes.map(x => h`<li><span class="pousse"><span class="nom">${x.libelle}</span><span class="fin">${sousNom(O.dateCourte(x.jour), x.magasin)}</span></span><span class="val">${O.euros(x.montant)}</span><button class="croix" data-a="oterdepense" data-v="${x.id}" aria-label="Supprimer ${x.libelle}, ${O.euros(x.montant)}">×</button></li>`)}</ul>` : h`<p class="vide">Aucune dépense ce mois-ci. Elles s'ajoutent quand tu ranges un achat avec son prix.</p>`}</section></main>`;
+  },
+  depense: () => h`${tete('fv', 'Ajouter une dépense', 'Pour un achat que tu n\'as pas rangé produit par produit', ['depenses', 'Dépenses'])}<main><form data-f="depense">${champ('libelle', 'Description', 'required maxlength="120" autocomplete="off" placeholder="Courses de la semaine"')}<div class="duo">${champ('montant', 'Montant (€)', 'required inputmode="decimal" autocomplete="off" placeholder="42,50"')}${champ('jour', 'Date', `type="date" required ${val(O.jourLocal())}`)}</div>${champ('magasin', 'Magasin', 'maxlength="60" list="magasins" autocomplete="off" placeholder="Facultatif"')}<p class="erreur" role="alert" hidden></p><button>Ajouter</button></form>${suggestions()}</main>`
+};
+const route = () => { const r = decodeURIComponent(location.hash.slice(1)), i = r.indexOf('-'); const n = i < 0 ? r : r.slice(0, i); return E[n] && !['compte', 'mdp', 'choix'].includes(n) ? [n, i < 0 ? '' : r.slice(i + 1)] : ['accueil', '']; };
+let affiche = '';
+function dessiner() {
+  let v, cle;
+  if (!db) { v = h`${tete('fv', 'Presque prêt', 'Il manque la connexion à la base de données')}<main><p>Remplis le fichier config.js avec l'adresse et la clé publique de ton projet Supabase.</p></main>`; cle = 'reglage'; }
+  else if (nouveauMdp) { v = E.mdp(); cle = 'mdp'; }
+  else if (!session) { v = E.compte(); cle = 'compte' + etat.compte; }
+  else if (!D) { v = panne ? h`<main><p class="vide">Impossible de charger tes données. Vérifie ta connexion.</p><button data-a="reessayer">Réessayer</button><button class="lien" data-a="sortir">Me déconnecter</button></main>` : h`<p class="attente">Chargement…</p>`; cle = 'charge'; }
+  else if (!D.foyer || !D.moi) { v = E.choix(); cle = 'choix'; }
+  else { const [n, id] = route(); v = E[n](id); cle = n + id; }
+  const foyer = document.activeElement?.id; app.innerHTML = ech(v);
+  if (cle !== affiche) { affiche = cle; scrollTo(0, 0); } else if (foyer) document.getElementById(foyer)?.focus();
+}
+
+// ---------- Actions ----------
+const sur = (id, liste) => liste.find(x => x.id === id);
+const A = { // boutons
+  compte(v) { etat.compte = +v; dessiner(); }, lieu(v) { etat.lieu = v; dessiner(); }, mois(v) { etat.mois = Math.min(0, etat.mois + +v); dessiner(); },
+  produit(v) { etat.produit = etat.produit === v ? null : v; dessiner(); }, reessayer() { panne = false; dessiner(); return actualiser(); },
+  async oubli() { const m = $('#mail').value.trim(); if (!m) { info('Écris d\'abord ton adresse mail.'); $('#mail').focus(); return; } await appel(db.auth.resetPasswordForEmail(m, { redirectTo: location.origin + location.pathname })); info('Si un compte existe avec cette adresse, un mail vient de partir.'); },
+  async sortir() { await db.auth.signOut({ scope: 'local' }); },
+  async cocher(v) { const l = sur(v, D.liste); l.coche = !l.coche; dessiner(); await appel(db.from('liste').update({ coche: l.coche }).eq('id', v)); },
+  async oterliste(v) { const l = sur(v, D.liste); await appel(db.from('liste').delete().eq('id', v)); info(`${l.nom} retiré de la liste.`, 'Annuler', () => faire(() => rpc('ajouter_liste', { p_nom: l.nom, p_format: l.format, p_quantite: l.quantite }))); },
+  async plus(v) { await rpc('changer_stock', { p_id: v, p_delta: 1 }); },
+  async moins(v) { const s = sur(v, D.stock); await rpc('changer_stock', { p_id: v, p_delta: -1 }); if (s.quantite <= 1) info(`Plus de ${s.nom}.`, 'Mettre en liste', () => faire(() => rpc('ajouter_liste', { p_nom: s.nom, p_format: s.format }))); },
+  async enliste(v) { const p = sur(v, D.produits); await rpc('ajouter_liste', { p_nom: p.nom, p_format: p.format }); info(`${p.nom} ajouté à la liste.`); },
+  async manque(v) { const r = O.recettesPossibles([sur(v, RECETTES)], D.stock)[0]?.manque ?? sur(v, RECETTES).ing.map(i => ({ nom: i[0] })); for (const i of r) if (!D.liste.some(l => !l.coche && O.simple(l.nom) === O.simple(i.nom))) await rpc('ajouter_liste', { p_nom: i.nom }); info('C\'est dans ta liste de course.', 'Voir', () => { location.hash = 'liste'; }); },
+  async code() { await rpc('nouveau_code'); },
+  async copier(v) { try { await navigator.clipboard.writeText(v); info('Code copié.'); } catch { info('Appuie longtemps sur le code pour le copier.'); } },
+  async retirer(v) { const n = D.profils.find(p => p.id === v)?.nom; if (confirm(`Retirer ${n} de la famille ? Cette personne ne verra plus rien.`)) await rpc('retirer_membre', { p_user: v }); },
+  async quitter() { if (confirm(D.membres.length === 1 ? 'Tu es seul dans cette famille : la quitter efface définitivement le frigo, la liste, les prix et les dépenses. Continuer ?' : 'Quitter la famille ? Tu ne verras plus son frigo ni sa liste.')) { await rpc('quitter_foyer'); location.hash = ''; } },
+  async supprimer() { if (confirm('Supprimer définitivement ton compte ?' + (D.membres.length === 1 ? ' Toutes les données de la famille seront effacées.' : '')) ) { await rpc('supprimer_mon_compte'); await db.auth.signOut({ scope: 'local' }); info('Ton compte est supprimé.'); } },
+  async oterdepense(v) { const { libelle, montant, magasin, jour } = sur(v, D.depenses); await appel(db.from('depenses').delete().eq('id', v)); info('Dépense supprimée.', 'Annuler', () => faire(() => appel(db.from('depenses').insert({ libelle, montant, magasin, jour })))); },
+  exporter() { const d = Object.fromEntries(TABLES.filter(t => t !== 'invitations').map(t => [t, D[t]])), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], { type: 'application/json' })); a.download = `appli-course-${O.jourLocal()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+};
+const besoin = (v, m) => { if (v == null || v <= 0) throw { clair: m }; return v; };
+const F = { // formulaires
+  async inscrire(x) { const d = await appel(db.auth.signUp({ email: x.mail.trim(), password: x.mdp, options: { data: { nom: x.nom.trim() }, emailRedirectTo: location.origin + location.pathname } })); if (!d.session) { etat.compte = 1; dessiner(); info('Regarde tes mails et confirme ton adresse, puis connecte-toi.'); } },
+  async connecter(x) { await appel(db.auth.signInWithPassword({ email: x.mail.trim(), password: x.mdp })); },
+  async changermdp(x) { await appel(db.auth.updateUser({ password: x.mdp })); nouveauMdp = false; info('Mot de passe enregistré.'); },
+  async creer(x) { await rpc('creer_foyer', { p_nom: x.domicile }); await rpc('nouveau_code'); location.hash = 'famille'; },
+  async rejoindre(x) { const r = await rpc('rejoindre_foyer', { p_code: x.code }); if (r !== 'ok') throw { clair: r === 'invalide' ? 'Ce code n\'est pas valable. Il a peut-être expiré ou déjà servi.' : 'Trop d\'essais. Réessaie dans une heure.' }; location.hash = ''; },
+  async listeplus(x) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(x.nom)); await rpc('ajouter_liste', { p_nom: p[0]?.nom ?? x.nom, p_format: p.length === 1 ? p[0].format : '' }); },
+  async prix(x, v) { await rpc('noter_prix', { p_produit: v, p_magasin: x.magasin, p_prix: besoin(O.lireNombre(x.prix), 'Écris le prix comme ceci : 1,15'), p_jour: O.jourLocal() }); info('Prix noté.'); },
+  async stock(x, v) {
+    const q = besoin(O.lireNombre(x.quantite), 'La quantité doit être un nombre plus grand que 0.'), prix = x.prix.trim() ? besoin(O.lireNombre(x.prix), 'Écris le prix comme ceci : 1,15') : null;
+    await rpc('ajouter_stock', { p_nom: x.nom, p_format: x.format, p_quantite: q, p_peremption: x.peremption || null, p_emplacement: x.emplacement, p_prix: prix, p_magasin: x.magasin, p_liste: v || null, p_jour: O.jourLocal() });
+    etat.lieu = x.emplacement; await charger(); const suite = v && D.liste.find(l => l.coche); info(`${x.nom.trim()} est rangé.`); location.hash = suite ? 'ajout-l-' + suite.id : 'frigo';
+  },
+  async depense(x) { await appel(db.from('depenses').insert({ libelle: x.libelle.trim(), montant: besoin(O.lireNombre(x.montant), 'Écris le montant comme ceci : 42,50'), magasin: x.magasin.trim(), jour: x.jour })); location.hash = 'depenses'; }
+};
+async function faire(f) { try { await f(); } catch (e) { info(expliquer(e)); } if (session) await actualiser(); }
+app.addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; const { a, v } = b.dataset;
+  if (['compte', 'lieu', 'mois', 'produit', 'copier', 'exporter'].includes(a)) return A[a](v);
+  if (b.tagName === 'BUTTON') b.disabled = true; await faire(() => A[a](v)); if (b.isConnected) b.disabled = false;
+});
+app.addEventListener('submit', async e => {
+  e.preventDefault(); const f = e.target, b = f.querySelector('button:not([type=button])'), err = f.querySelector('.erreur'); if (b.disabled) return;
+  b.disabled = true; if (err) err.hidden = true;
+  try { await F[f.dataset.f](Object.fromEntries(new FormData(f)), f.dataset.v); f.reset(); if (session) { document.activeElement?.blur(); await actualiser(); } }
+  catch (x) { const m = x?.clair ?? expliquer(x); if (err) { err.textContent = m; err.hidden = false; } else info(m); } finally { b.disabled = false; }
+});
+app.addEventListener('input', e => { // recherche, et format repris du produit connu
+  if (e.target.id === 'cherche') { etat.cherche = e.target.value; const p = e.target.selectionStart; dessiner(); const c = $('#cherche'); c.focus(); c.setSelectionRange(p, p); }
+  if (e.target.id === 'nom' && $('#format') && !$('#format').value) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(e.target.value)); if (p.length === 1) $('#format').value = p[0].format; }
+});
+addEventListener('hashchange', () => dessiner());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) actualiser(); });
+addEventListener('online', () => actualiser());
+
+// ---------- Démarrage ----------
+if (db) db.auth.onAuthStateChange((ev, s) => {
+  const avant = session?.user.id; session = s; if (ev === 'PASSWORD_RECOVERY') nouveauMdp = true;
+  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cherche: '', produit: null, mois: 0, lieu: 'frigo' }); dessiner(); }
+  else if (s.user.id !== avant || !D) { D = null; dessiner(); setTimeout(actualiser); } // setTimeout : pas d'appel Supabase dans ce rappel
+});
+else dessiner();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

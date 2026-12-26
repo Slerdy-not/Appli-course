@@ -1,0 +1,1 @@
+{"name":"appli-courses-tests","private":true,"type":"module","scripts":{"test":"node securite.mjs"},"dependencies":{"@fontsource-variable/rubik":"^6.0.0","@supabase/supabase-js":"^2.121.0","pg":"^8.23.1"}}

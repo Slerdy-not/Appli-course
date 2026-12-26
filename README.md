@@ -1,0 +1,9 @@
+# Appli course
+
+Liste de course, frigo avec dates de péremption, prix par magasin, recettes et dépenses, partagés par foyer.
+
+- `docs/` : le site (sans étape de construction), publié par GitHub Pages.
+- `supabase/schema.sql` : la base et ses règles d'accès, à exécuter une fois sur un projet neuf.
+- `tests/` : `npm ci`, puis `bash base-locale.sh` avant `node securite.mjs` ou `node parcours.mjs` ; `node unites.mjs` seul.
+
+`docs/config.js` ne contient que l'adresse et la clé « publishable », faites pour être publiques. Ne jamais y mettre une clé secrète.
