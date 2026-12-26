@@ -70,7 +70,7 @@ export function meilleurMagasin(liste, derniers) {
   return [...t.values()].map(x => ({ ...x, complet: x.connus === connus })).sort((a, b) => b.connus - a.connus || a.total - b.total);
 }
 export const simple = s => s.toLowerCase().replace(/œ/g, 'oe').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-const mots = s => ' ' + simple(s).split(' ').map(m => m.length > 3 ? m.replace(/[sx]$/, '') : m).join(' ') + ' ';
+export const mots = s => ' ' + simple(s).split(' ').map(m => m.length > 3 ? m.replace(/[sx]$/, '') : m).join(' ') + ' ';
 // Un ingrédient : [nom affiché, quantité, mots qui conviennent, mots qui excluent]
 export const convient = (nom, ing) => { const n = mots(nom); return (ing[2] ?? [ing[0]]).some(k => n.includes(mots(k))) && !(ing[3] ?? []).some(k => n.includes(mots(k))); };
 export function recettesPossibles(recettes, stock, auj = jourLocal()) {

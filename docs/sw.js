@@ -1,5 +1,5 @@
 // Garde l'interface en mémoire pour qu'elle s'ouvre vite. Les données de la famille ne sont jamais mises en cache.
-const V = 'v7', F = ['./', 'app.js', 'outils.js', 'scan.js', 'lecture.js', 'catalogue.js', 'recettes.js', 'dessins.js', 'config.js', 'style.css', 'supabase.js', 'rubik.woff2', 'manifest.webmanifest', 'icone-192.png'];
+const V = 'v8', F = ['./', 'app.js', 'outils.js', 'scan.js', 'lecture.js', 'assistant.js', 'catalogue.js', 'recettes.js', 'dessins.js', 'config.js', 'style.css', 'supabase.js', 'rubik.woff2', 'manifest.webmanifest', 'icone-192.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(F)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== V).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

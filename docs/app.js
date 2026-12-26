@@ -3,6 +3,7 @@ import RECETTES from './recettes.js';
 import { DESSINS, ICONES } from './dessins.js';
 import * as O from './outils.js';
 import { chercherCatalogue, chercherProduit, prixReleves, ENSEIGNES, PARIS } from './catalogue.js';
+import { repondre, EXEMPLES } from './assistant.js';
 import { scanner, lirePhotoTicket, lirePhotoProduit } from './scan.js';
 import { lireTicket, reunir, lieuProbable, comprendreEmballage } from './lecture.js';
 
@@ -17,7 +18,7 @@ const app = $('#app');
 const db = SUPABASE_URL ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 const TABLES = ['profils', 'foyers', 'membres', 'invitations', 'magasins', 'produits', 'stock', 'prix', 'liste', 'depenses'];
 let session = null, D = null, canal = null, nouveauMdp = false, panne = false;
-const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix', ticket: null };
+const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix', ticket: null, chat: [] };
 const LIEUX = [['frigo', 'Frigo'], ['congelateur', 'Congélateur'], ['placard', 'Placard']];
 
 // ---------- Messages ----------
@@ -59,7 +60,7 @@ async function actualiser() {
   if (!session) return;
   try { await charger(); } catch (e) { if (!D) { panne = true; dessiner(); } else info(expliquer(e)); return; }
   ecouter(); const a = document.activeElement; // ne jamais effacer ce que la personne est en train d'écrire
-  if (!(app.contains(a) && a.matches('input:not([type=checkbox]),select')) && !['ajout', 'depense', 'ticket'].includes(route()[0])) dessiner();
+  if (!(app.contains(a) && a.matches('input:not([type=checkbox]),select')) && !['ajout', 'depense', 'ticket', 'assistant'].includes(route()[0])) dessiner();
 }
 function ecouter() {
   const f = D?.foyer?.id; if (canal?.foyer === f) return;
@@ -85,6 +86,10 @@ const SCAN = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"
 
 const photo = (id, l, plusieurs) => h`<label class="bouton doux">${l}<input class="cache" id="${id}" type="file" accept="image/*" ${brut(plusieurs ? 'multiple' : '')}></label>`;
 
+const BULLE = '<svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#17523A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M4 5h16v11H11l-4 4v-4H4z"/><path d="M8 9h8M8 12h5"/></svg>';
+const gras = t => t.split('**').map((x, i) => i % 2 ? h`<b>${x}</b>` : x);
+const exemples = l => h`<div class="exemples">${l.map(x => h`<button type="button" class="doux" data-a="demander" data-v="${x}">${x}</button>`)}</div>`;
+
 // ---------- Écrans ----------
 const E = {
   compte() {
@@ -109,6 +114,7 @@ const E = {
     return h`<header class="fv"><div class="rang"><h1>${D.foyer.nom}</h1><a class="bouton clair" href="#famille">Ma famille</a></div>
     <section class="carte blanc" style="margin-top:18px"><h2>À manger en premier</h2>${u.length ? h`<ul style="display:grid;gap:10px">${u.map(s => h`<li class="rang"><span style="font-weight:500">${s.nom}</span>${pastille(s.peremption)}</li>`)}</ul>` : h`<p>Rien pour l'instant. Ajoute les produits de ton frigo avec leur date.</p><a class="bouton" href="#ajout">Ajouter un produit</a>`}</section></header>
     <main><nav class="tuiles" aria-label="Onglets">${tuile('liste', 'fj', 'Liste', 'Liste de course', reste ? `${pluriel(reste, 'produit', 'produits')} à acheter` : 'Rien à acheter')}${tuile('frigo', 'fb', 'Frigo', 'Frigo', D.stock.length ? pluriel(D.stock.length, 'produit restant', 'produits restants') : 'Vide')}${tuile('produits', 'fc', 'Produits', 'Produits', 'Prix par magasin')}${tuile('recettes', 'ft', 'Recettes', 'Recette possible', rec.length ? `${pluriel(rec.length, 'idée', 'idées')} avec tes restes` : 'Selon tes restes')}</nav>
+    <a class="carte bord rang" style="flex-direction:row;text-decoration:none" href="#assistant"><span><b style="font-size:20px">Assistant</b><br>Pose une question sur ton frigo ou ta liste</span>${brut(BULLE)}</a>
     <a class="carte fv rang" style="flex-direction:row;text-decoration:none" href="#depenses"><span><b style="font-size:20px">Dépenses du mois</b><br>${O.nomMois(O.mois(O.jourLocal()))}</span><b style="font-size:26px;white-space:nowrap">${O.euros(dep.total)}</b></a></main>`;
   },
   liste() {
@@ -170,7 +176,7 @@ const E = {
     const l = D.liste.find(x => 'l-' + x.id === id), cat = id === 'cat' ? etat.cat.choix : null, dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
     return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main>${!l && !cat && h`<button data-a="scancode">${brut(SCAN)}Scanner le produit</button>${photo('photoproduit', 'Photo du produit')}`}<div id="autres" hidden></div><form class="pousse" data-f="stock" data-v="${l?.id}">
     ${champ('nom', 'Produit', `required maxlength="80" list="noms" autocomplete="off" placeholder="Nom, ou numéro du code-barres" ${val(l?.nom ?? cat?.nom)}`)}
-    <div class="duo">${champ('format', 'Format', `maxlength="40" autocomplete="off" placeholder="1 l, 500 g…" ${val(l?.format ?? cat?.format)}`)}${champ('quantite', 'Quantité', `required inputmode="decimal" autocomplete="off" ${val(l ? String(l.quantite).replace('.', ',') : '1')}`)}</div>
+    <div class="duo">${champ('format', 'Format', `maxlength="40" autocomplete="off" placeholder="1 l, 500 g…" ${val(l?.format ?? cat?.format)}`)}${champ('quantite', 'Quantité', `required inputmode="decimal" autocomplete="off" ${val(l ? String(l.quantite).replace('.', ',') : cat?.q ?? '1')}`)}</div>
     <div class="avec">${champ('peremption', 'Date de péremption', 'type="date"')}<button type="button" class="doux" data-a="scandate">${brut(SCAN)}Lire la date</button></div><p class="fin" id="aidedate">Laisse vide si le produit n'en a pas.</p>
     <label class="champ">Emplacement<select id="emplacement" name="emplacement">${LIEUX.map(([v, t]) => h`<option value="${v}" ${brut(v === etat.lieu ? 'selected' : '')}>${t}</option>`)}</select></label>
     <div class="duo">${champ('prix', 'Prix d\'un seul (€)', 'inputmode="decimal" autocomplete="off" placeholder="Facultatif"')}${champ('magasin', 'Magasin', `maxlength="60" list="magasins" autocomplete="off" placeholder="Facultatif" ${val(l && dern?.releve_le === O.jourLocal() ? D.magasin.get(dern.magasin_id) : '')}`)}</div>
@@ -194,6 +200,11 @@ const E = {
       <div class="duo">${champ(`prix-${i}`, 'Prix d\'un seul (€)', `inputmode="decimal" autocomplete="off" ${val(a.prix.toFixed(2).replace('.', ','))}`)}<label class="champ">Emplacement<select name="lieu-${i}">${choix.map(([v, l]) => h`<option value="${v}" ${brut(v === a.lieu ? 'selected' : '')}>${l}</option>`)}</select></label></div>${champ(`peremption-${i}`, 'Date de péremption', `type="date" ${val(a.peremption)}`)}</div></details></li>`)}</ul>
     <section class="carte fj"><div class="rang"><b>Total gardé</b><b id="somme" style="font-size:26px"></b></div><p id="ecart"></p></section>
     <p class="erreur" role="alert" hidden></p><button>Enregistrer les achats</button><p class="fin" id="lecture" role="status"></p>${photo('phototicket', 'Ajouter la suite du ticket', true)}<button type="button" class="lien" data-a="oterticket">Recommencer</button></form>${suggestions()}</main>`;
+  },
+  assistant() {
+    return h`${tete('fv', 'Assistant', 'Il répond avec les données de ta famille', ['', 'Accueil'])}<main><div class="chat pousse" role="log" aria-label="Discussion">${!etat.chat.length && h`<div class="bulle"><p>Bonjour ! Demande-moi ce que tu veux savoir sur ton frigo, tes dates, tes prix, tes dépenses ou tes recettes.</p>${exemples(EXEMPLES)}</div>`}
+    ${etat.chat.map(({ moi, r, faits }, i) => h`<p class="bulle moi">${moi}</p><div class="bulle"><p>${gras(r.texte)}</p>${r.lignes?.length > 0 && h`<ul>${r.lignes.map(([a, b]) => h`<li class="rang"><span>${a}</span><b>${b}</b></li>`)}</ul>`}${r.boutons?.map((b, j) => h`<button type="button" ${brut(faits.includes(j) ? 'disabled' : '')} data-a="chatfaire" data-v="${i}-${j}">${faits.includes(j) ? 'Fait : ' : ''}${b.texte}</button>`)}${r.liens?.map(([l, v]) => h`<a class="bouton doux" href="#${v}">${l}</a>`)}${r.exemples && exemples(r.exemples)}</div>`)}</div>
+    <form class="ajout parler" data-f="chat"><input id="question" name="question" aria-label="Ta question" required maxlength="200" autocomplete="off" enterkeyhint="send" placeholder="Écris ta question"><button>Envoyer</button></form><p class="fin">Assistant simple, sans intelligence artificielle : il comprend des phrases courtes. Tes questions ne sont pas enregistrées.</p></main>`;
   },
   depense: () => h`${tete('fv', 'Ajouter une dépense', 'Pour un achat que tu n\'as pas rangé produit par produit', ['depenses', 'Dépenses'])}<main><form data-f="depense">${champ('libelle', 'Description', 'required maxlength="120" autocomplete="off" placeholder="Courses de la semaine"')}<div class="duo">${champ('montant', 'Montant (€)', 'required inputmode="decimal" autocomplete="off" placeholder="42,50"')}${champ('jour', 'Date', `type="date" required ${val(O.jourLocal())}`)}</div>${champ('magasin', 'Magasin', 'maxlength="60" list="magasins" autocomplete="off" placeholder="Facultatif"')}<p class="erreur" role="alert" hidden></p><button>Ajouter</button></form>${suggestions()}</main>`
 };
@@ -234,6 +245,13 @@ const A = { // boutons
       catch (e) { info(e?.code === 1 ? 'Ta position est bloquée. Autorise-la dans les réglages du navigateur.' : 'Ta position n\'a pas été trouvée. Je garde la région parisienne.'); return; }
     } else etat.zone = { ...PARIS, km, moi: false };
     dessiner(); await remplir();
+  },
+  async demander(v) { await parler(v); },
+  async chatfaire(v) {
+    const [i, j] = v.split('-').map(Number), m = etat.chat[i], b = m.r.boutons[j]; if (m.faits.includes(j)) return;
+    if (b.faire === 'catalogue') { etat.cat = { q: b.nom, enseigne: '', res: null, prix: null, montre: 20 }; location.hash = 'catalogue'; return remplir(); }
+    if (b.faire === 'fiche') { etat.cat.choix = { nom: b.nom, format: b.format, q: b.q }; if (b.lieu) etat.lieu = b.lieu; location.hash = 'ajout-cat'; return; }
+    m.faits.push(j); try { if (b.faire === 'liste') await rpc('ajouter_liste', { p_nom: b.nom, p_format: b.format, p_quantite: b.q }); else await rpc('changer_stock', { p_id: b.id, p_delta: -b.q }); } catch (e) { m.faits = m.faits.filter(x => x !== j); throw e; } finally { if (route()[0] === 'assistant') dessiner(); }
   },
   oterticket() { etat.ticket = null; dessiner(); },
   autre(v) { const p = etat.autres[v], f = $('form[data-f=stock]'); f.nom.value = p.nom; if (p.format && !f.format.value) f.format.value = p.format; montrerUnite(); info(`${p.nom} choisi.`); },
@@ -326,7 +344,14 @@ async function remplir() {
   const p = await Promise.race([cherche, new Promise(r => setTimeout(r, 5000))]); if (p) pris(p); else { c.res = res.filter(x => !c.enseigne || !x.releve); voir(); cherche.then(pris); }
   cherche.then(p => prixReleves(res.filter(x => !p[x.code]).slice(0, 60).map(x => x.code), null, c.enseigne)).then(f => { c.france = f; voir(); }).catch(() => {});
 }
+async function parler(texte) {
+  const r = repondre(texte, D, RECETTES), m = { moi: texte.trim(), r, faits: [] };
+  for (const x of r.ajouter ?? []) await rpc('ajouter_liste', { p_nom: x.nom, p_format: x.format, p_quantite: x.q });
+  if (r.oter) { const l = D.liste.filter(x => r.oter.includes(x.id)); await appel(db.from('liste').delete().in('id', r.oter)); r.boutons = l.map(x => ({ texte: `Remettre ${x.nom}`, faire: 'liste', nom: x.nom, format: x.format, q: x.quantite })); }
+  etat.chat = [...etat.chat, m].slice(-30); if (route()[0] !== 'assistant') return; dessiner(); [...document.querySelectorAll('.bulle.moi')].at(-1).scrollIntoView({ block: 'start' });
+}
 const F = { // formulaires
+  async chat(x) { if (x.question.trim()) await parler(x.question); },
   async inscrire(x) { const d = await appel(db.auth.signUp({ email: x.mail.trim(), password: x.mdp, options: { data: { nom: x.nom.trim() }, emailRedirectTo: location.origin + location.pathname } })); if (!d.session) { etat.compte = 1; dessiner(); info('Regarde tes mails et confirme ton adresse, puis connecte-toi.'); } },
   async connecter(x) { await appel(db.auth.signInWithPassword({ email: x.mail.trim(), password: x.mdp })); },
   async changermdp(x) { await appel(db.auth.updateUser({ password: x.mdp })); nouveauMdp = false; info('Mot de passe enregistré.'); },
@@ -390,7 +415,7 @@ addEventListener('online', () => actualiser());
 // ---------- Démarrage ----------
 if (db) db.auth.onAuthStateChange((ev, s) => {
   const avant = session?.user.id; session = s; if (ev === 'PASSWORD_RECOVERY') nouveauMdp = true;
-  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, ticket: null, cherche: '', produit: null, mois: 0, lieu: 'frigo' }); dessiner(); }
+  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, ticket: null, chat: [], cherche: '', produit: null, mois: 0, lieu: 'frigo' }); dessiner(); }
   else if (s.user.id !== avant || !D) { D = null; dessiner(); setTimeout(actualiser); } // setTimeout : pas d'appel Supabase dans ce rappel
 });
 else dessiner();
