@@ -116,9 +116,9 @@ const E = {
     ${m && h`<section class="carte fv rang" style="flex-direction:row"><span>${m.complet ? 'Le moins cher pour cette liste' : 'Magasin où tu connais le plus de prix'}<br><b style="font-size:20px">${D.magasin.get(m.magasin)}</b><br><span style="font-size:14px">${m.connus === D.liste.length ? 'Tous les prix sont connus' : `Prix connus pour ${m.connus} produit${m.connus > 1 ? 's' : ''} sur ${D.liste.length}`}</span></span><b style="font-size:26px;white-space:nowrap">${O.euros(m.total)}</b></section>`}</main>${bas('liste')}`;
   },
   frigo() {
-    const s = D.stock.filter(x => x.emplacement === etat.lieu);
-    return h`${tete('fb', 'Frigo', 'Ce qui reste, du plus urgent au moins urgent')}<main>${onglets('lieu', LIEUX, etat.lieu)}
-    ${s.length ? h`<ul class="lignes pousse">${s.map(x => h`<li><span class="pousse"><span class="nom">${x.nom}</span>${pastille(x.peremption)} <span class="fin">${x.format}</span></span><button class="rond" data-a="moins" data-v="${x.id}" aria-label="Retirer un : ${x.nom}">−</button><span class="qte">${nombre(x.quantite)}</span><button class="rond" data-a="plus" data-v="${x.id}" aria-label="Ajouter un : ${x.nom}">+</button></li>`)}</ul>` : h`<p class="vide pousse">Rien ici pour l'instant.</p>`}
+    const tout = etat.lieu === 'tout', s = D.stock.filter(x => tout || x.emplacement === etat.lieu), nb = v => D.stock.filter(x => v === 'tout' || x.emplacement === v).length;
+    return h`${tete('fb', 'Frigo', 'Ce qui reste, du plus urgent au moins urgent')}<main>${onglets('lieu', [['tout', 'Tout'], ...LIEUX].map(([v, l]) => [v, h`${l}<small>${nb(v)}</small>`]), etat.lieu)}
+    ${s.length ? h`<ul class="lignes pousse">${s.map(x => h`<li><span class="pousse"><span class="nom">${x.nom}</span>${pastille(x.peremption)} <span class="fin">${sousNom(x.format, tout && LIEUX.find(l => l[0] === x.emplacement)[1])}</span></span><button class="rond" data-a="moins" data-v="${x.id}" aria-label="Retirer un : ${x.nom}">−</button><span class="qte">${nombre(x.quantite)}</span><button class="rond" data-a="plus" data-v="${x.id}" aria-label="Ajouter un : ${x.nom}">+</button></li>`)}</ul>` : h`<p class="vide pousse">Rien ici pour l'instant.</p>`}
     <div class="duo"><a class="bouton" href="#ajout-scan">${brut(SCAN)}Scanner</a><a class="bouton doux" href="#ajout">Ajouter à la main</a></div></main>${bas('frigo')}`;
   },
   produits() {
@@ -207,8 +207,9 @@ const A = { // boutons
       const connu = codes()[c]; trouver = connu ? Promise.resolve(connu) : chercherProduit(c).catch(() => undefined);
       return trouver.then(p => p ? `${p.nom} trouvé` : p === null ? 'Produit inconnu : tu écriras son nom' : 'Nom introuvable : tu l\'écriras');
     });
-    if (!lu.code || !f.isConnected) return;
-    f.dataset.code = lu.code; if (lu.date) poserDate(lu.date); info('Recherche du produit…');
+    if (!f.isConnected || (lu.annule && !lu.code)) return; if (lu.date) poserDate(lu.date);
+    if (!lu.code) { info('Écris le nom du produit.'); f.nom.focus(); return; }
+    f.dataset.code = lu.code; info('Recherche du produit…');
     const p = await trouver; if (!f.isConnected) return info();
     f.nom.value = p?.nom ?? ''; f.format.value = p?.format ?? '';
     if (p) info(lu.date ? `${p.nom}, ${O.dateLongue(lu.date)}. Vérifie la date.` : `${p.nom} trouvé. Écris sa date si besoin.`);
