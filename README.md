@@ -3,8 +3,8 @@
 Liste de course, frigo avec dates de péremption, prix par magasin, recettes et dépenses, partagés par foyer.
 
 - `docs/` : le site (sans étape de construction), publié par GitHub Pages.
-- `docs/scan.js` et `docs/lecteurs/` : scan du code-barres et de la date, faits sur le téléphone. Seul le numéro du code-barres part vers Open Food Facts. Après un changement dans `lecteurs/`, augmenter `V` dans `docs/sw.js`.
-- `docs/catalogue.js` : recherche de produits par enseigne (Open Food Facts) et prix relevés par des bénévoles (Open Prices), licence ODbL.
+- `docs/scan.js` et `docs/lecteurs/` : scan du code-barres et de la date, faits sur le téléphone. Seul le numéro du code-barres part vers Open Food Facts, puis Open Prices s'il y est inconnu. Après un changement dans `lecteurs/`, augmenter `V` dans `docs/sw.js`.
+- `docs/catalogue.js` : recherche de produits par enseigne (Open Food Facts) et prix relevés par des bénévoles (Open Prices) dans une zone (région parisienne, ou position arrondie à 1 km), licence ODbL.
 - `supabase/schema.sql` : la base et ses règles d'accès, à exécuter une fois sur un projet neuf.
 - `tests/` : `npm ci`, puis `bash base-locale.sh` avant `node securite.mjs` ou `node parcours.mjs` ; `node unites.mjs` seul.
 

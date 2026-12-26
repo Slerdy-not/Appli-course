@@ -5,6 +5,8 @@ const versDate = s => { const [a, m, j] = s.split('-').map(Number); return new D
 export const joursRestants = (s, auj = jourLocal()) => Math.round((versDate(s) - versDate(auj)) / 864e5);
 export const dateCourte = s => versDate(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', ...(s.slice(0, 4) !== jourLocal().slice(0, 4) && Math.abs(joursRestants(s)) > 90 ? { year: 'numeric' } : {}) });
 export const dateLongue = s => versDate(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+// Chiffre de contrôle des codes EAN et UPC, pour écarter une mauvaise lecture.
+export const bonCode = c => /^(\d{8}|\d{12,13})$/.test(c) && [...c.slice(0, -1)].reverse().reduce((t, x, i) => t + x * (i % 2 ? 1 : 3), +c.at(-1)) % 10 === 0;
 export const euros = n => Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 export const lireNombre = s => { const t = String(s ?? '').trim().replace(/[\s€]/g, '').replace(',', '.'); return /^\d+(\.\d{1,2})?$/.test(t) ? Number(t) : null; };
 export function etatDate(s, auj) {

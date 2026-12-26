@@ -64,3 +64,4 @@ dialog.scan{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-hei
 .scan-bas button{background:var(--n)}.scan-bas input{position:absolute;opacity:0;width:1px;height:1px}
 .onglets button:has(small){flex:1 1 auto;flex-direction:column;min-height:56px;line-height:1.2}.onglets small{font-size:13px;font-weight:500}
 .scan-x{position:absolute;z-index:2;right:12px;top:calc(10px + env(safe-area-inset-top));width:48px;height:48px;display:flex;align-items:center;justify-content:center;font-size:32px;color:#fff;cursor:pointer}.scan-haut{padding:24px 56px 0}
+.choix{flex-direction:column}.scan-bas[hidden],.cadre[hidden]{display:none}.choix{padding-bottom:28px}.choix button{min-height:56px;background:var(--j);color:var(--n)}.choix .clair{background:#fff}.scan .trouve{font-size:18px;margin-top:10px}.torche[aria-pressed=true]{background:var(--j)!important;color:var(--n)}
