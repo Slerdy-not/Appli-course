@@ -30,6 +30,7 @@ form{display:flex;flex-direction:column;gap:16px}
 .ajout{flex-direction:row;gap:10px}
 .onglets{display:flex;gap:8px}.onglets button{flex:1;padding:0 4px;font-size:15px;min-height:46px;background:#fff;color:var(--v);border:1.5px solid var(--v)}
 .onglets [aria-pressed=true]{background:var(--v);color:#fff}
+.onglets.defile{overflow-x:auto;scrollbar-width:none;margin:0 -20px;padding:3px 20px}.onglets.defile button{flex:none;padding:0 14px}.onglets .nouvelle{border-style:dashed}
 .lignes>li{border-bottom:1px solid var(--l);min-height:64px;display:flex;align-items:center;gap:12px;padding:8px 0}
 .lignes label{display:flex;align-items:center;gap:14px;flex:1;min-height:48px;cursor:pointer}
 .nom{display:block;font-size:17px;font-weight:500;overflow-wrap:anywhere}.fait .nom{text-decoration:line-through;color:var(--g)}

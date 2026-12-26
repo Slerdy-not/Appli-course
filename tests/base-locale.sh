@@ -16,4 +16,4 @@ alter default privileges in schema public grant execute on functions to anon, au
 grant usage on schema public to anon, authenticated;
 create publication supabase_realtime;
 S
-$P -f "$ICI/../supabase/schema.sql"
+$P -f "${SCHEMA:-$ICI/../supabase/schema.sql}"

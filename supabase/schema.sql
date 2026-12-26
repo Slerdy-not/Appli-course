@@ -95,6 +95,16 @@ create table public.prix (
 );
 create index on public.prix (foyer_id, produit_id, magasin_id, releve_le desc);
 
+-- Listes de course en plus de la liste principale (liste.liste_id vide = liste principale).
+create table public.listes (
+  id uuid primary key default gen_random_uuid(),
+  foyer_id uuid not null default prive.mon_foyer() references public.foyers(id) on delete cascade,
+  nom text not null check (char_length(trim(nom)) between 1 and 40),
+  cree_le timestamptz not null default now(),
+  unique (foyer_id, id)
+);
+create unique index listes_nom on public.listes (foyer_id, lower(trim(nom)));
+
 create table public.liste (
   id uuid primary key default gen_random_uuid(),
   foyer_id uuid not null default prive.mon_foyer() references public.foyers(id) on delete cascade,
@@ -102,9 +112,11 @@ create table public.liste (
   quantite numeric(8,2) not null default 1 check (quantite > 0),
   coche boolean not null default false,
   ajoute_le timestamptz not null default now(),
-  unique (foyer_id, produit_id),
-  foreign key (foyer_id, produit_id) references public.produits (foyer_id, id) on delete cascade
+  liste_id uuid,
+  foreign key (foyer_id, produit_id) references public.produits (foyer_id, id) on delete cascade,
+  constraint liste_liste_fk foreign key (foyer_id, liste_id) references public.listes (foyer_id, id) on delete cascade
 );
+create unique index liste_unique on public.liste (foyer_id, produit_id, liste_id) nulls not distinct;
 
 -- Dépenses : créées à chaque achat rangé avec un prix, ou saisies à la main (ticket entier).
 create table public.depenses (
@@ -129,6 +141,7 @@ alter table public.produits enable row level security;
 alter table public.stock enable row level security;
 alter table public.prix enable row level security;
 alter table public.liste enable row level security;
+alter table public.listes enable row level security;
 alter table public.depenses enable row level security;
 alter table prive.essais_code enable row level security;
 
@@ -137,7 +150,7 @@ grant select, update (nom) on public.profils to authenticated;
 grant select, update (nom) on public.foyers to authenticated;
 grant select on public.membres, public.invitations to authenticated;
 grant select, insert, update, delete on
-  public.magasins, public.produits, public.stock, public.prix, public.liste, public.depenses to authenticated;
+  public.magasins, public.produits, public.stock, public.prix, public.liste, public.listes, public.depenses to authenticated;
 
 create policy lire on public.profils for select to authenticated
   using (id = (select auth.uid()) or id in
@@ -160,6 +173,8 @@ create policy foyer on public.produits for all to authenticated
 create policy foyer on public.stock for all to authenticated
   using (foyer_id = (select prive.mon_foyer())) with check (foyer_id = (select prive.mon_foyer()));
 create policy foyer on public.prix for all to authenticated
+  using (foyer_id = (select prive.mon_foyer())) with check (foyer_id = (select prive.mon_foyer()));
+create policy foyer on public.listes for all to authenticated
   using (foyer_id = (select prive.mon_foyer())) with check (foyer_id = (select prive.mon_foyer()));
 create policy foyer on public.liste for all to authenticated
   using (foyer_id = (select prive.mon_foyer())) with check (foyer_id = (select prive.mon_foyer()));
@@ -315,11 +330,11 @@ begin
   update public.stock set quantite = quantite + p_delta where id = p_id;
 end $$;
 
-create function public.ajouter_liste(p_nom text, p_format text default '', p_quantite numeric default 1) returns void
+create function public.ajouter_liste(p_nom text, p_format text default '', p_quantite numeric default 1, p_liste_id uuid default null) returns void
 language plpgsql set search_path = '' as $$
 begin
-  insert into public.liste (produit_id, quantite) values (public.trouver_produit(p_nom, p_format), p_quantite)
-    on conflict (foyer_id, produit_id) do update
+  insert into public.liste (produit_id, quantite, liste_id) values (public.trouver_produit(p_nom, p_format), p_quantite, p_liste_id)
+    on conflict (foyer_id, produit_id, liste_id) do update
       set quantite = case when public.liste.coche then excluded.quantite else public.liste.quantite + excluded.quantite end,
           coche = false;
 end $$;
@@ -329,14 +344,14 @@ grant execute on function public.creer_foyer(text), public.nouveau_code(), publi
   public.quitter_foyer(), public.retirer_membre(uuid), public.supprimer_mon_compte(),
   public.trouver_produit(text, text), public.noter_prix(uuid, text, numeric, date),
   public.ajouter_stock(text, text, numeric, date, text, numeric, text, uuid, date),
-  public.changer_stock(uuid, numeric), public.ajouter_liste(text, text, numeric) to authenticated;
+  public.changer_stock(uuid, numeric), public.ajouter_liste(text, text, numeric, uuid) to authenticated;
 revoke all on function prive.mon_foyer() from public;
 grant execute on function prive.mon_foyer() to authenticated;
 
 -- Mise à jour en direct chez les autres membres.
 do $$ begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    alter publication supabase_realtime add table public.stock, public.liste, public.prix, public.membres, public.depenses;
+    alter publication supabase_realtime add table public.stock, public.liste, public.listes, public.prix, public.membres, public.depenses;
   end if;
 end $$;
 

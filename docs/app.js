@@ -5,7 +5,7 @@ import * as O from './outils.js';
 import { chercherCatalogue, chercherProduit, prixReleves, ENSEIGNES, PARIS } from './catalogue.js';
 import { repondre, EXEMPLES } from './assistant.js';
 import { scanner, lirePhotoTicket, lirePhotoProduit } from './scan.js';
-import { lireTicket, reunir, lieuProbable, comprendreEmballage } from './lecture.js';
+import { lireTicket, reunir, nomTicket, lieuProbable, comprendreEmballage } from './lecture.js';
 
 // ---------- Affichage sûr : tout texte inséré dans h`` est échappé ----------
 class Brut { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -18,7 +18,8 @@ const app = $('#app');
 const db = SUPABASE_URL ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 const TABLES = ['profils', 'foyers', 'membres', 'invitations', 'magasins', 'produits', 'stock', 'prix', 'liste', 'depenses'];
 let session = null, D = null, canal = null, nouveauMdp = false, panne = false;
-const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix', ticket: null, chat: [] };
+const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix', ticket: null, chat: [], liste: null, nommer: null };
+try { etat.liste = localStorage.getItem('liste'); } catch { /* stockage bloqué */ }
 const LIEUX = [['frigo', 'Frigo'], ['congelateur', 'Congélateur'], ['placard', 'Placard']];
 
 // ---------- Messages ----------
@@ -37,6 +38,12 @@ const MESSAGES = [
 const expliquer = e => (MESSAGES.find(([r]) => r.test(`${e?.code ?? ''} ${e?.message ?? e}`)) ?? [0, 'Ça n\'a pas marché. Réessaie dans un instant.'])[1];
 async function appel(p) { const { data, error } = await p; if (error) throw error; return data; }
 const rpc = (f, a) => appel(db.rpc(f, a));
+// Listes de course : la principale n'a pas d'id. D.listes vaut null tant que supabase/listes.sql n'a pas été exécuté.
+const PRINCIPALE = 'Courses';
+const nomListe = id => D.listes?.find(l => l.id === id)?.nom ?? PRINCIPALE, dansListe = (id = etat.liste) => D.listes?.length ? `la liste ${nomListe(id)}` : 'ta liste';
+const mettreEnListe = (nom, format = '', q = 1, id = etat.liste) => rpc('ajouter_liste', { p_nom: nom, p_format: format, p_quantite: q, ...(id ? { p_liste_id: id } : {}) });
+const lignesDe = (d, id) => d.toutes.filter(l => (l.liste_id ?? null) === (id ?? null));
+function choisirListe(id) { etat.liste = id || null; etat.nommer = null; D.liste = lignesDe(D, etat.liste); try { if (id) localStorage.setItem('liste', id); else localStorage.removeItem('liste'); } catch { /* stockage bloqué */ } }
 
 // ---------- Données ----------
 async function toutLire(t) { // par pages de 1000, la limite de Supabase
@@ -47,11 +54,12 @@ function charger() {
   if (lecture) { relire = true; return lecture; }
   return lecture = (async () => { do {
     relire = false;
-    const r = await Promise.all(TABLES.map(toutLire)); if (!session) return;
+    const [listes, ...r] = await Promise.all([toutLire('listes').catch(e => { if (/PGRST205|42P01/.test(e?.code)) return null; throw e; }), ...TABLES.map(toutLire)]); if (!session) return;
     const d = Object.fromEntries(TABLES.map((t, i) => [t, r[i]]));
     d.produit = new Map(d.produits.map(p => [p.id, p])); d.magasin = new Map(d.magasins.map(m => [m.id, m.nom]));
     d.stock = d.stock.map(s => ({ ...s, quantite: Number(s.quantite), nom: d.produit.get(s.produit_id)?.nom ?? '', format: d.produit.get(s.produit_id)?.format ?? '' })).sort(O.parDate);
-    d.liste = d.liste.map(l => ({ ...l, quantite: Number(l.quantite), nom: d.produit.get(l.produit_id)?.nom ?? '', format: d.produit.get(l.produit_id)?.format ?? '' })).sort((a, b) => a.ajoute_le.localeCompare(b.ajoute_le));
+    d.listes = listes?.sort((a, b) => a.cree_le.localeCompare(b.cree_le)) ?? null; if (etat.liste && !d.listes?.some(l => l.id === etat.liste)) etat.liste = null;
+    d.toutes = d.liste.map(l => ({ ...l, quantite: Number(l.quantite), nom: d.produit.get(l.produit_id)?.nom ?? '', format: d.produit.get(l.produit_id)?.format ?? '' })).sort((a, b) => a.ajoute_le.localeCompare(b.ajoute_le)); d.liste = lignesDe(d, etat.liste);
     d.derniers = O.derniersPrix(d.prix); d.moi = d.membres.find(m => m.user_id === session.user.id); d.foyer = d.foyers[0];
     D = d; panne = false;
   } while (relire); })().finally(() => { lecture = null; });
@@ -63,16 +71,19 @@ async function actualiser() {
   if (!(app.contains(a) && a.matches('input:not([type=checkbox]),select')) && !['ajout', 'depense', 'ticket', 'assistant'].includes(route()[0])) dessiner();
 }
 function ecouter() {
-  const f = D?.foyer?.id; if (canal?.foyer === f) return;
+  const f = D?.foyer?.id, plusieurs = !!D?.listes; if (canal?.foyer === f && canal?.plusieurs === plusieurs) return;
   if (canal) { db.removeChannel(canal.c); canal = null; } if (!f) return;
   const c = db.channel('foyer-' + f); let t;
-  for (const table of ['stock', 'liste', 'prix', 'membres', 'depenses']) c.on('postgres_changes', { event: '*', schema: 'public', table }, () => { clearTimeout(t); t = setTimeout(actualiser, 300); });
-  c.subscribe(); canal = { foyer: f, c };
+  for (const table of ['stock', 'liste', 'prix', 'membres', 'depenses', ...(plusieurs ? ['listes'] : [])]) c.on('postgres_changes', { event: '*', schema: 'public', table }, () => { clearTimeout(t); t = setTimeout(actualiser, 300); });
+  c.subscribe(); canal = { foyer: f, c, plusieurs };
 }
 
 // ---------- Morceaux d'écran ----------
 const tete = (c, titre, sous, retour) => h`<header class="${c}">${retour && h`<a class="retour" href="#${retour[0]}">${brut('<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>')}${retour[1]}</a>`}<h1>${titre}</h1><p>${sous}</p></header>`;
 const bas = ici => h`<nav class="bas" aria-label="Onglets">${[['home', 'Accueil', ''], ['liste', 'Liste', 'liste'], ['frigo', 'Frigo', 'frigo'], ['prod', 'Produits', 'produits'], ['rec', 'Recettes', 'recettes']].map(([i, l, r]) => h`<a href="#${r}"${brut(r === ici ? ' aria-current="page"' : '')}>${brut(ICONES[i])}${l}</a>`)}</nav>`;
+// Onglets des listes, puis le nom à écrire pour une nouvelle liste ou pour renommer celle qui est ouverte.
+const choixListe = () => D.listes && h`<div class="onglets defile">${[{ id: '', nom: PRINCIPALE }, ...D.listes].map(l => h`<button type="button" data-a="liste" data-v="${l.id}" aria-pressed="${l.id === (etat.liste ?? '')}">${l.nom} (${lignesDe(D, l.id || null).filter(x => !x.coche).length})</button>`)}<button type="button" class="nouvelle" data-a="nommer" data-v="">+ Nouvelle liste</button></div>
+  ${etat.nommer !== null && h`<form class="carte bord" data-f="nommer" data-v="${etat.nommer}">${champ('nomliste', etat.nommer ? 'Nouveau nom de la liste' : 'Nom de la nouvelle liste', `required maxlength="40" autocomplete="off" placeholder="Barbecue, Anniversaire…" ${val(etat.nommer ? nomListe(etat.nommer) : '')}`)}<p class="erreur" role="alert" hidden></p><div class="duo"><button>${etat.nommer ? 'Renommer' : 'Créer'}</button><button type="button" class="doux" data-a="pasnommer">Annuler</button></div></form>`}`;
 const onglets = (nom, liste, actif) => h`<div class="onglets">${liste.map(([v, l]) => h`<button type="button" data-a="${nom}" data-v="${v}" aria-pressed="${v === actif}">${l}</button>`)}</div>`;
 const champ = (id, l, attr = '', aide) => h`<label class="champ">${l}<input id="${id}" name="${id}" ${brut(attr)}>${aide && h`<span class="fin">${aide}</span>`}</label>`;
 const val = v => `value="${ech(v ?? '')}"`;
@@ -110,21 +121,21 @@ const E = {
     <button class="lien" data-a="sortir">Me déconnecter</button></main>`,
   accueil() {
     const u = D.stock.filter(s => s.peremption).slice(0, 3), rec = O.recettesPossibles(RECETTES, D.stock), dep = O.depensesDuMois(D.depenses, O.mois(O.jourLocal()));
-    const reste = D.liste.filter(l => !l.coche).length;
+    const aFaire = D.toutes.filter(l => !l.coche), reste = aFaire.length, nbListes = new Set(aFaire.map(l => l.liste_id)).size;
     const tuile = (r, c, d, t, s) => h`<a class="${c}" href="#${r}">${brut(DESSINS[d])}<span><b>${t}</b><small>${s}</small></span></a>`;
     return h`<header class="fv"><div class="rang"><h1>${D.foyer.nom}</h1><a class="bouton clair" href="#famille">Ma famille</a></div>
     <section class="carte blanc" style="margin-top:18px"><h2>À manger en premier</h2>${u.length ? h`<ul style="display:grid;gap:10px">${u.map(s => h`<li class="rang"><span style="font-weight:500">${s.nom}</span>${pastille(s.peremption)}</li>`)}</ul>` : h`<p>Rien pour l'instant. Ajoute les produits de ton frigo avec leur date.</p><a class="bouton" href="#ajout">Ajouter un produit</a>`}</section></header>
-    <main><nav class="tuiles" aria-label="Onglets">${tuile('liste', 'fj', 'Liste', 'Liste de course', reste ? `${pluriel(reste, 'produit', 'produits')} à acheter` : 'Rien à acheter')}${tuile('frigo', 'fb', 'Frigo', 'Frigo', D.stock.length ? pluriel(D.stock.length, 'produit restant', 'produits restants') : 'Vide')}${tuile('produits', 'fc', 'Produits', 'Produits', 'Prix par magasin')}${tuile('recettes', 'ft', 'Recettes', 'Recette possible', rec.length ? `${pluriel(rec.length, 'idée', 'idées')} avec tes restes` : 'Selon tes restes')}</nav>
+    <main><nav class="tuiles" aria-label="Onglets">${tuile('liste', 'fj', 'Liste', 'Liste de course', reste ? `${pluriel(reste, 'produit', 'produits')} à acheter${nbListes > 1 ? `, ${nbListes} listes` : ''}` : 'Rien à acheter')}${tuile('frigo', 'fb', 'Frigo', 'Frigo', D.stock.length ? pluriel(D.stock.length, 'produit restant', 'produits restants') : 'Vide')}${tuile('produits', 'fc', 'Produits', 'Produits', 'Prix par magasin')}${tuile('recettes', 'ft', 'Recettes', 'Recette possible', rec.length ? `${pluriel(rec.length, 'idée', 'idées')} avec tes restes` : 'Selon tes restes')}</nav>
     <a class="carte bord rang" style="flex-direction:row;text-decoration:none" href="#assistant"><span><b style="font-size:20px">Assistant</b><br>Pose une question sur ton frigo ou ta liste</span>${brut(BULLE)}</a>
     <a class="carte fv rang" style="flex-direction:row;text-decoration:none" href="#depenses"><span><b style="font-size:20px">Dépenses du mois</b><br>${O.nomMois(O.mois(O.jourLocal()))}</span><b style="font-size:26px;white-space:nowrap">${O.euros(dep.total)}</b></a></main>`;
   },
   liste() {
     const cl = O.meilleurMagasin(D.liste, D.derniers), m = cl[0], faits = D.liste.filter(l => l.coche);
-    return h`${tete('fj', 'Liste de course', `${pluriel(D.liste.length, 'produit', 'produits')}, partagés avec la famille`)}<main>
+    return h`${tete('fj', 'Liste de course', `${pluriel(D.liste.length, 'produit', 'produits')}, partagés avec la famille`)}<main>${choixListe()}
     <form class="ajout" data-f="listeplus"><input id="nouveau" name="nom" aria-label="Ajouter un produit" list="noms" required maxlength="80" autocomplete="off" placeholder="Ajouter un produit"><button>Ajouter</button></form>${suggestions()}<a class="bouton doux" href="#catalogue">Chercher dans les enseignes</a>
     ${D.liste.length ? h`<ul class="lignes pousse">${D.liste.map(l => { const p = D.derniers.get(l.produit_id)?.[0]; return h`<li class="${l.coche && 'fait'}"><label><input type="checkbox" id="c-${l.id}" data-a="cocher" data-v="${l.id}" ${brut(l.coche ? 'checked' : '')}><span><span class="nom">${l.nom}</span><span class="fin">${l.format ? `${nombre(l.quantite)} × ${l.format}` : `Quantité : ${nombre(l.quantite)}`}</span></span></label><span class="val">${p ? O.euros(p.prix * l.quantite) : ''}</span><button class="croix" data-a="oterliste" data-v="${l.id}" aria-label="Retirer ${l.nom}">×</button></li>`; })}</ul>` : h`<p class="vide pousse">Ta liste est vide. Ajoute ce qu'il te faut, toute la famille le verra.</p>`}
     ${faits.length > 0 && h`<a class="bouton" href="#ajout-l-${faits[0].id}">Ranger mes achats (${faits.length})</a>`}
-    ${m && h`<section class="carte fv rang" style="flex-direction:row"><span>${m.complet ? 'Le moins cher pour cette liste' : 'Magasin où tu connais le plus de prix'}<br><b style="font-size:20px">${D.magasin.get(m.magasin)}</b><br><span style="font-size:14px">${m.connus === D.liste.length ? 'Tous les prix sont connus' : `Prix connus pour ${m.connus} produit${m.connus > 1 ? 's' : ''} sur ${D.liste.length}`}</span></span><b style="font-size:26px;white-space:nowrap">${O.euros(m.total)}</b></section>`}</main>${bas('liste')}`;
+    ${m && h`<section class="carte fv rang" style="flex-direction:row"><span>${m.complet ? 'Le moins cher pour cette liste' : 'Magasin où tu connais le plus de prix'}<br><b style="font-size:20px">${D.magasin.get(m.magasin)}</b><br><span style="font-size:14px">${m.connus === D.liste.length ? 'Tous les prix sont connus' : `Prix connus pour ${m.connus} produit${m.connus > 1 ? 's' : ''} sur ${D.liste.length}`}</span></span><b style="font-size:26px;white-space:nowrap">${O.euros(m.total)}</b></section>`}${etat.liste && h`<div class="duo"><button class="doux" data-a="nommer" data-v="${etat.liste}">Renommer</button><button class="rouge" data-a="finliste">Supprimer la liste</button></div>`}</main>${bas('liste')}`;
   },
   frigo() {
     const tout = etat.lieu === 'tout', s = D.stock.filter(x => tout || x.emplacement === etat.lieu), nb = v => D.stock.filter(x => v === 'tout' || x.emplacement === v).length;
@@ -174,7 +185,7 @@ const E = {
     <button class="doux" data-a="exporter">Télécharger une copie de nos données</button><button class="doux" data-a="sortir">Me déconnecter</button><button class="rouge" data-a="quitter">Quitter la famille</button><button class="lien" style="color:var(--r)" data-a="supprimer">Supprimer mon compte</button></main>`;
   },
   ajout(id) {
-    const l = D.liste.find(x => 'l-' + x.id === id), cat = id === 'cat' ? etat.cat.choix : null, dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
+    const l = D.toutes.find(x => 'l-' + x.id === id), cat = id === 'cat' ? etat.cat.choix : null, dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
     return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main>${!l && !cat && h`<button data-a="scancode">${brut(SCAN)}Scanner le produit</button>${photo('photoproduit', 'Photo du produit')}`}<div id="autres" hidden></div><form class="pousse" data-f="stock" data-v="${l?.id}">
     ${champ('nom', 'Produit', `required maxlength="80" list="noms" autocomplete="off" placeholder="Nom, ou numéro du code-barres" ${val(l?.nom ?? cat?.nom)}`)}
     <div class="duo">${champ('format', 'Format', `maxlength="40" autocomplete="off" placeholder="1 l, 500 g…" ${val(l?.format ?? cat?.format)}`)}${champ('quantite', 'Quantité', `required inputmode="decimal" autocomplete="off" ${val(l ? String(l.quantite).replace('.', ',') : cat?.q ?? '1')}`)}</div>
@@ -218,7 +229,7 @@ function dessiner() {
   else if (!session) { v = E.compte(); cle = 'compte' + etat.compte; }
   else if (!D) { v = panne ? h`<main><p class="vide">Impossible de charger tes données. Vérifie ta connexion.</p><button data-a="reessayer">Réessayer</button><button class="lien" data-a="sortir">Me déconnecter</button></main>` : h`<p class="attente">Chargement…</p>`; cle = 'charge'; }
   else if (!D.foyer || !D.moi) { v = E.choix(); cle = 'choix'; }
-  else { const [n, id] = route(); v = E[n](id); cle = n + id; }
+  else { const [n, id] = route(); if (n === 'liste' && location.hash.includes('-')) { choisirListe(D.listes?.some(l => l.id === id) ? id : null); history.replaceState(null, '', '#liste'); } v = E[n](id); cle = n + id; }
   const foyer = document.activeElement?.id; app.innerHTML = ech(v);
   if (cle.startsWith('ticket')) compterTicket(); if (cle !== affiche) { affiche = cle; scrollTo(0, 0); } else if (foyer) document.getElementById(foyer)?.focus();
 }
@@ -226,17 +237,20 @@ function dessiner() {
 // ---------- Actions ----------
 const sur = (id, liste) => liste.find(x => x.id === id);
 const A = { // boutons
+  liste(v) { choisirListe(v); dessiner(); document.querySelector('.defile [aria-pressed=true]')?.scrollIntoView({ inline: 'center', block: 'nearest' }); },
+  nommer(v) { etat.nommer = v; dessiner(); $('#nomliste').focus(); }, pasnommer() { etat.nommer = null; dessiner(); },
+  async finliste() { const id = etat.liste, n = D.liste.length; if (!confirm(`Supprimer la liste « ${nomListe(id)} »${n ? ` et ${n > 1 ? `ses ${n} produits` : 'son produit'}` : ''} pour toute la famille ?`)) return; await appel(db.from('listes').delete().eq('id', id)); choisirListe(null); info('Liste supprimée.'); },
   compte(v) { etat.compte = +v; dessiner(); }, lieu(v) { etat.lieu = v; dessiner(); }, mois(v) { etat.mois = Math.min(0, etat.mois + +v); dessiner(); },
   produit(v) { etat.produit = etat.produit === v ? null : v; dessiner(); }, reessayer() { panne = false; dessiner(); return actualiser(); },
   async oubli() { const m = $('#mail').value.trim(); if (!m) { info('Écris d\'abord ton adresse mail.'); $('#mail').focus(); return; } await appel(db.auth.resetPasswordForEmail(m, { redirectTo: location.origin + location.pathname })); info('Si un compte existe avec cette adresse, un mail vient de partir.'); },
   async sortir() { await db.auth.signOut({ scope: 'local' }); },
-  async cocher(v) { const l = sur(v, D.liste); l.coche = !l.coche; dessiner(); await appel(db.from('liste').update({ coche: l.coche }).eq('id', v)); },
-  async oterliste(v) { const l = sur(v, D.liste); await appel(db.from('liste').delete().eq('id', v)); info(`${l.nom} retiré de la liste.`, 'Annuler', () => faire(() => rpc('ajouter_liste', { p_nom: l.nom, p_format: l.format, p_quantite: l.quantite }))); },
+  async cocher(v) { const l = sur(v, D.toutes); l.coche = !l.coche; dessiner(); await appel(db.from('liste').update({ coche: l.coche }).eq('id', v)); },
+  async oterliste(v) { const l = sur(v, D.liste); await appel(db.from('liste').delete().eq('id', v)); info(`${l.nom} retiré de la liste.`, 'Annuler', () => faire(() => mettreEnListe(l.nom, l.format, l.quantite, l.liste_id))); },
   async plus(v) { await rpc('changer_stock', { p_id: v, p_delta: 1 }); },
-  async moins(v) { const s = sur(v, D.stock); await rpc('changer_stock', { p_id: v, p_delta: -1 }); if (s.quantite <= 1) info(`Plus de ${s.nom}.`, 'Mettre en liste', () => faire(() => rpc('ajouter_liste', { p_nom: s.nom, p_format: s.format }))); },
-  async enliste(v) { const p = sur(v, D.produits); await rpc('ajouter_liste', { p_nom: p.nom, p_format: p.format }); info(`${p.nom} ajouté à la liste.`); },
-  async manque(v) { const r = O.recettesPossibles([sur(v, RECETTES)], D.stock)[0]?.manque ?? sur(v, RECETTES).ing.map(i => ({ nom: i[0] })); for (const i of r) if (!D.liste.some(l => !l.coche && O.simple(l.nom) === O.simple(i.nom))) await rpc('ajouter_liste', { p_nom: i.nom }); info('C\'est dans ta liste de course.', 'Voir', () => { location.hash = 'liste'; }); },
-  async catliste(v) { const p = etat.cat.res[v]; await rpc('ajouter_liste', { p_nom: p.nom, p_format: p.format }); info(`${p.nom} est dans ta liste.`, 'Voir', () => { location.hash = 'liste'; }); },
+  async moins(v) { const s = sur(v, D.stock); await rpc('changer_stock', { p_id: v, p_delta: -1 }); if (s.quantite <= 1) info(`Plus de ${s.nom}.`, 'Mettre en liste', () => faire(() => mettreEnListe(s.nom, s.format))); },
+  async enliste(v) { const p = sur(v, D.produits); await mettreEnListe(p.nom, p.format); info(`${p.nom} est dans ${dansListe()}.`); },
+  async manque(v) { const r = O.recettesPossibles([sur(v, RECETTES)], D.stock)[0]?.manque ?? sur(v, RECETTES).ing.map(i => ({ nom: i[0] })); for (const i of r) if (!D.liste.some(l => !l.coche && O.simple(l.nom) === O.simple(i.nom))) await mettreEnListe(i.nom); info(`C'est dans ${dansListe()}.`, 'Voir', () => { location.hash = 'liste'; }); },
+  async catliste(v) { const p = etat.cat.res[v]; await mettreEnListe(p.nom, p.format); info(`${p.nom} est dans ${dansListe()}.`, 'Voir', () => { location.hash = 'liste'; }); },
   catstock(v) { etat.cat.choix = etat.cat.res[v]; location.hash = 'ajout-cat'; },
   tri(v) { etat.tri = v; dessiner(); }, plusde() { etat.cat.montre += 20; dessiner(); },
   async zone(v) {
@@ -252,7 +266,7 @@ const A = { // boutons
     const [i, j] = v.split('-').map(Number), m = etat.chat[i], b = m.r.boutons[j]; if (m.faits.includes(j)) return;
     if (b.faire === 'catalogue') { etat.cat = { q: b.nom, enseigne: '', res: null, prix: null, montre: 20 }; location.hash = 'catalogue'; return remplir(); }
     if (b.faire === 'fiche') { etat.cat.choix = { nom: b.nom, format: b.format, q: b.q }; if (b.lieu) etat.lieu = b.lieu; location.hash = 'ajout-cat'; return; }
-    m.faits.push(j); try { if (b.faire === 'liste') await rpc('ajouter_liste', { p_nom: b.nom, p_format: b.format, p_quantite: b.q }); else await rpc('changer_stock', { p_id: b.id, p_delta: -b.q }); } catch (e) { m.faits = m.faits.filter(x => x !== j); throw e; } finally { if (route()[0] === 'assistant') dessiner(); }
+    m.faits.push(j); try { if (b.faire === 'liste') await mettreEnListe(b.nom, b.format, b.q, sur(m.liste, D.listes ?? [])?.id ?? null); else await rpc('changer_stock', { p_id: b.id, p_delta: -b.q }); } catch (e) { m.faits = m.faits.filter(x => x !== j); throw e; } finally { if (route()[0] === 'assistant') dessiner(); }
   },
   oterticket() { etat.ticket = null; dessiner(); },
   autre(v) { const p = etat.autres[v], f = $('form[data-f=stock]'); f.nom.value = p.nom; if (p.format && !f.format.value) f.format.value = p.format; montrerUnite(); info(`${p.nom} choisi.`); },
@@ -273,8 +287,10 @@ const A = { // boutons
     await remplirCode(f, lu.code, trouver, lu.date);
   },
   async scandate() { const { date } = await scanner(['date']); if (date && $('#peremption')) { poserDate(date); info(`Date lue : ${O.dateLongue(date)}. Vérifie-la.`); } },
-  exporter() { const d = Object.fromEntries(TABLES.filter(t => t !== 'invitations').map(t => [t, D[t]])), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], { type: 'application/json' })); a.download = `appli-course-${O.jourLocal()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+  exporter() { const d = Object.fromEntries([...TABLES, 'listes'].filter(t => t !== 'invitations' && D[t]).map(t => [t, t === 'liste' ? D.toutes : D[t]])), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], { type: 'application/json' })); a.download = `appli-course-${O.jourLocal()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
 };
+// Le prix d'un seul est arrondi à l'écran. S'il n'a pas été changé, on repart du montant payé (3 articles pour 2,36 €).
+const prixExact = (a, q, p) => q === a.quantite && p === a.prix ? a.montant / a.quantite : p;
 const besoin = (v, m) => { if (v == null || v <= 0) throw { clair: m }; return v; };
 async function remplirCode(f, code, trouver, date) {
   $('#autres').hidden = true; f.dataset.code = code; info('Recherche du produit…'); const p = await trouver; if (!f.isConnected) return info();
@@ -291,9 +307,9 @@ function montrerUnite() {
 function compterTicket() {
   const f = $('form[data-f=ticket]'), t = etat.ticket; if (!f || !t) return; let c = 0;
   for (const li of f.querySelectorAll('.article')) {
-    const i = li.dataset.i, v = n => f.elements[`${n}-${i}`].value, q = O.lireNombre(v('quantite')), p = O.lireNombre(v('prix')), garde = f.elements[`ok-${i}`].checked, un = p ? O.prixUnite(p, v('format')) : '';
+    const i = li.dataset.i, v = n => f.elements[`${n}-${i}`].value, q = O.lireNombre(v('quantite')), p = prixExact(t.articles[i], q, O.lireNombre(v('prix'))), intact = q && p && Math.abs(q * p - t.articles[i].montant) < .005, garde = f.elements[`ok-${i}`].checked, un = p ? O.prixUnite(p, v('format')) : '';
     li.classList.toggle('ote', !garde); li.querySelector('.nom').textContent = v('nom'); li.querySelector('.val').textContent = q && p ? O.euros(Math.round(q * p * 100) / 100) : '?';
-    li.querySelector('summary .fin').textContent = t.articles[i].fait ? 'Déjà enregistré' : sousNom(q !== 1 && q && p && `${nombre(q)} × ${O.euros(p)}`, un, v('lieu') === 'aucun' ? 'pas dans le stock' : LIEUX.find(l => l[0] === v('lieu'))[1].toLowerCase(), v('peremption') && O.dateCourte(v('peremption')));
+    li.querySelector('summary .fin').textContent = t.articles[i].fait ? 'Déjà enregistré' : sousNom(q !== 1 && q && p && `${nombre(q)} × ${O.euros(p)}`, un, intact && t.articles[i].remise > 0 && `réduction de ${O.euros(t.articles[i].remise)} comprise`, v('lieu') === 'aucun' ? 'pas dans le stock' : LIEUX.find(l => l[0] === v('lieu'))[1].toLowerCase(), v('peremption') && O.dateCourte(v('peremption')));
     if ((garde || t.articles[i].fait) && q && p) c += Math.round(q * p * 100);
   }
   $('#somme').textContent = O.euros(c / 100); const e = t.total == null ? null : Math.round(t.total * 100) - c;
@@ -309,7 +325,7 @@ async function lireTickets(fichiers) {
       const quoi = fichiers.length > 1 ? `Photo ${n + 1} sur ${fichiers.length} : ` : ''; dire(quoi + 'préparation de la lecture…');
       const juger = x => { const r = lireTicket(x), k = r.articles.length; return !k ? 0 : r.total && Math.abs(r.total - r.somme) <= .02 ? 1 : Math.min(.9, k / 60 + (r.total ? .3 * Math.max(0, 1 - Math.abs(r.total - r.somme) / r.total) : 0)); };
       const r = lireTicket(await lirePhotoTicket(f, juger, i => dire(quoi + (i ? 'je relis pour vérifier…' : 'lecture du ticket…')))), m = r.magasin || etat.ticket?.magasin || lus[0]?.magasin || '', l = libelles();
-      for (const a of r.articles) { const k = l[cleTicket(m, a.brut)], p = D.produits.filter(p => O.simple(p.nom) === O.simple(a.nom)); Object.assign(a, k ? { nom: k.nom, format: a.format || k.format, lieu: k.lieu } : { lieu: lieuProbable(a.nom), format: a.format || (p.length === 1 ? p[0].format : '') }); }
+      for (const a of r.articles) { const k = l[cleTicket(m, a.brut)], p = D.produits.filter(p => O.simple(p.nom) === O.simple(a.nom)); Object.assign(a, k ? { nom: O.simple(nomTicket(k.nom).nom) === O.simple(a.nom) ? a.nom : k.nom, format: a.format || k.format, lieu: k.lieu } : { lieu: lieuProbable(a.nom), format: a.format || (p.length === 1 ? p[0].format : '') }); }
       lus.push(r);
     }
   } catch { dire('La lecture n\'a pas marché. Vérifie ta connexion, puis réessaie.'); return; }
@@ -346,9 +362,12 @@ async function remplir() {
   cherche.then(p => prixReleves(res.filter(x => !p[x.code]).slice(0, 60).map(x => x.code), null, c.enseigne)).then(f => { c.france = f; voir(); }).catch(() => {});
 }
 async function parler(texte) {
-  const r = repondre(texte, D, RECETTES), m = { moi: texte.trim(), r, faits: [] };
-  for (const x of r.ajouter ?? []) await rpc('ajouter_liste', { p_nom: x.nom, p_format: x.format, p_quantite: x.q });
-  if (r.oter) { const l = D.liste.filter(x => r.oter.includes(x.id)); await appel(db.from('liste').delete().in('id', r.oter)); r.boutons = l.map(x => ({ texte: `Remettre ${x.nom}`, faire: 'liste', nom: x.nom, format: x.format, q: x.quantite })); }
+  // « … à la liste barbecue » : on répond avec cette liste, sinon avec celle qui est ouverte.
+  const dite = D.listes?.length ? texte.match(/^(.*\bliste)\s+(?:de\s+|du\s+|des\s+|pour\s+|la\s+|le\s+|l['’]\s*|les\s+|d['’]\s*)*[«"]?\s*(.+?)\s*[»"]?\s*[?.!]*\s*$/i) : null, nommee = dite && [{ id: null, nom: PRINCIPALE }, ...D.listes].find(l => O.simple(l.nom) === O.simple(dite[2])), id = nommee ? nommee.id : etat.liste;
+  const r = repondre(nommee ? dite[1] : texte, { ...D, liste: lignesDe(D, id) }, RECETTES), m = { moi: texte.trim(), r, faits: [], liste: id };
+  if (D.listes?.length) { r.texte = r.texte.replace(/\b(?:ta|la) liste\b/g, dansListe(id)); r.liens = r.liens?.map(([t, l]) => [t, l === 'liste' ? `liste-${id ?? ''}` : l]); }
+  for (const x of r.ajouter ?? []) await mettreEnListe(x.nom, x.format, x.q, id);
+  if (r.oter) { const l = D.toutes.filter(x => r.oter.includes(x.id)); await appel(db.from('liste').delete().in('id', r.oter)); r.boutons = l.map(x => ({ texte: `Remettre ${x.nom}`, faire: 'liste', nom: x.nom, format: x.format, q: x.quantite })); }
   etat.chat = [...etat.chat, m].slice(-30); if (route()[0] !== 'assistant') return; dessiner(); [...document.querySelectorAll('.bulle.moi')].at(-1).scrollIntoView({ block: 'start' });
 }
 const F = { // formulaires
@@ -358,7 +377,13 @@ const F = { // formulaires
   async changermdp(x) { await appel(db.auth.updateUser({ password: x.mdp })); nouveauMdp = false; info('Mot de passe enregistré.'); },
   async creer(x) { await rpc('creer_foyer', { p_nom: x.domicile }); await rpc('nouveau_code'); location.hash = 'famille'; },
   async rejoindre(x) { const r = await rpc('rejoindre_foyer', { p_code: x.code }); if (r !== 'ok') throw { clair: r === 'invalide' ? 'Ce code n\'est pas valable. Il a peut-être expiré ou déjà servi.' : 'Trop d\'essais. Réessaie dans une heure.' }; location.hash = ''; },
-  async listeplus(x) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(x.nom)); await rpc('ajouter_liste', { p_nom: p[0]?.nom ?? x.nom, p_format: p.length === 1 ? p[0].format : '' }); },
+  async nommer(x, v) {
+    const nom = x.nomliste.trim(); if (!nom) throw { clair: 'Écris un nom pour cette liste.' };
+    if (O.simple(nom) === O.simple(PRINCIPALE) || D.listes.some(l => l.id !== v && O.simple(l.nom) === O.simple(nom))) throw { clair: 'Une liste a déjà ce nom. Choisis-en un autre.' };
+    if (v) { await appel(db.from('listes').update({ nom }).eq('id', v)); etat.nommer = null; return; }
+    await appel(db.from('listes').insert({ nom })); await charger(); choisirListe(D.listes.find(l => l.nom === nom)?.id); document.activeElement?.blur(); info(`Liste « ${nom} » créée. Ajoute ses produits.`);
+  },
+  async listeplus(x) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(x.nom)); await mettreEnListe(p[0]?.nom ?? x.nom, p.length === 1 ? p[0].format : ''); },
   async catalogue(x) { etat.zone.km = +x.km; etat.cat = { q: x.q.trim(), enseigne: x.enseigne, res: null, prix: null, montre: 20 }; await remplir(); },
   async prix(x, v) { await rpc('noter_prix', { p_produit: v, p_magasin: x.magasin, p_prix: besoin(O.lireNombre(x.prix), 'Écris le prix comme ceci : 1,15'), p_jour: O.jourLocal() }); info('Prix noté.'); },
   async stock(x, v, f) {
@@ -369,10 +394,10 @@ const F = { // formulaires
   },
   async ticket(x) {
     const t = etat.ticket, garde = t.articles.map((a, i) => [a, i]).filter(([a, i]) => x[`ok-${i}`] && !a.fait); if (!garde.length) throw { clair: 'Garde au moins un article.' };
-    const achats = garde.map(([a, i]) => ({ a, nom: x[`nom-${i}`].trim() || a.nom, format: x[`format-${i}`].trim(), q: besoin(O.lireNombre(x[`quantite-${i}`]), `Vérifie la quantité de « ${a.nom} ».`), prix: besoin(O.lireNombre(x[`prix-${i}`]), `Vérifie le prix de « ${a.nom} ».`), lieu: x[`lieu-${i}`], date: x[`peremption-${i}`] || null })), magasin = x.magasin.trim();
+    const achats = garde.map(([a, i]) => ({ a, nom: x[`nom-${i}`].trim() || a.nom, format: x[`format-${i}`].trim(), q: besoin(O.lireNombre(x[`quantite-${i}`]), `Vérifie la quantité de « ${a.nom} ».`), prix: prixExact(a, O.lireNombre(x[`quantite-${i}`]), besoin(O.lireNombre(x[`prix-${i}`]), `Vérifie le prix de « ${a.nom} ».`)), lieu: x[`lieu-${i}`], date: x[`peremption-${i}`] || null })), magasin = x.magasin.trim();
     try {
       for (const c of achats) {
-        const l = D.liste.find(l => O.simple(l.nom) === O.simple(c.nom));
+        const meme = l => O.simple(l.nom) === O.simple(c.nom), l = D.liste.find(meme) ?? D.toutes.find(l => l.coche && meme(l)); // liste ouverte, sinon coché dans une autre
         if (c.lieu === 'aucun') {
           if (magasin) await rpc('noter_prix', { p_produit: await rpc('trouver_produit', { p_nom: c.nom, p_format: c.format }), p_magasin: magasin, p_prix: c.prix, p_jour: x.jour });
           await appel(db.from('depenses').insert({ libelle: c.nom, montant: Math.round(c.q * c.prix * 100) / 100, magasin, jour: x.jour })); if (l) await appel(db.from('liste').delete().eq('id', l.id));

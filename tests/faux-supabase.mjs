@@ -32,7 +32,7 @@ export const demarrer = (port, site) => new Promise(ok => { const s = http.creat
       if (nom.startsWith('rpc/')) { const k = Object.keys(j);
         out = (await c.query(`select public.${idf(nom.slice(4))}(${k.map((x, i) => `${idf(x)} => $${i + 1}`)}) v`, Object.values(j))).rows[0].v;
       } else { const v = [], w = [];
-        for (const [k, x] of u.searchParams) if (x.startsWith('eq.')) { v.push(x.slice(3)); w.push(`${idf(k)}::text=$${v.length}`); }
+        for (const [k, x] of u.searchParams) if (x.startsWith('eq.')) { v.push(x.slice(3)); w.push(`${idf(k)}::text=$${v.length}`); } else if (x.startsWith('in.(')) { v.push(x.slice(4, -1).split(',').map(y => y.replaceAll('"', ''))); w.push(`${idf(k)}::text=any($${v.length})`); }
         const W = w.length ? ' where ' + w.join(' and ') : '';
         if (q.method === 'GET') out = (await c.query(`select * from public.${idf(nom)}${W}`, v)).rows;
         else if (q.method === 'DELETE') out = (await c.query(`delete from public.${idf(nom)}${W}`, v), null);

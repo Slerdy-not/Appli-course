@@ -6,14 +6,14 @@ const cli = () => createClient('http://localhost:5601', 'anon', { auth: { persis
 const compte = async nom => { const c = cli(); const { data, error } = await c.auth.signUp({ email: nom + '@test.fr', password: 'motdepasse123', options: { data: { nom } } }); if (error) throw error; c.uid = data.user.id; return c; };
 const rpc = async (c, f, a) => { const { data, error } = await c.rpc(f, a); return error ? 'ERR ' + error.message : data; };
 const lire = async (c, t) => (await c.from(t).select('*')).data ?? [];
-const T = ['profils', 'foyers', 'membres', 'invitations', 'magasins', 'produits', 'stock', 'prix', 'liste', 'depenses'];
+const T = ['profils', 'foyers', 'membres', 'invitations', 'magasins', 'produits', 'stock', 'prix', 'liste', 'listes', 'depenses'];
 const [a, b, m, x] = await Promise.all(['alice', 'bob', 'mina', 'xavier'].map(compte));
 
 v('sans famille : ajout refusé', String(await rpc(x, 'ajouter_liste', { p_nom: 'Lait' })).startsWith('ERR'));
 await rpc(a, 'creer_foyer', { p_nom: 'Maison A' }); await rpc(b, 'creer_foyer', { p_nom: 'Maison B' });
 v('une seule famille par personne', String(await rpc(a, 'creer_foyer', { p_nom: 'Autre' })).includes('deja_en_famille'));
 const st = (c, q, d, pr) => rpc(c, 'ajouter_stock', { p_nom: 'Lait', p_format: '1 L', p_quantite: q, p_peremption: d, p_emplacement: 'frigo', p_prix: pr, p_magasin: 'Marché', p_jour: '2026-12-26' });
-for (const c of [a, b]) { await st(c, 2, '2027-01-03', 1.15); await rpc(c, 'ajouter_liste', { p_nom: 'Œufs', p_quantite: 1 }); await rpc(c, 'nouveau_code'); }
+for (const c of [a, b]) { await st(c, 2, '2027-01-03', 1.15); await rpc(c, 'ajouter_liste', { p_nom: 'Œufs', p_quantite: 1 }); await c.from('listes').insert({ nom: 'Fête' }); await rpc(c, 'nouveau_code'); }
 for (const t of T) { const A = await lire(a, t), B = await lire(b, t); const cle = r => r.id ?? r.user_id ?? r.code;
   v(`${t} : chacun voit ses lignes, jamais celles de l'autre`, A.length > 0 && B.length > 0 && !A.some(r => B.some(q => cle(q) === cle(r))), [A.length, B.length]); }
 for (const t of T) { v(`${t} : rien sans connexion`, (await lire(cli(), t)).length === 0); v(`${t} : rien pour une personne sans famille`, (await lire(x, t)).filter(r => r.id !== x.uid).length === 0); }
@@ -24,6 +24,13 @@ v('stock voisin intact', (await lire(b, 'stock'))[0]?.quantite === 2);
 v('insertion chez le voisin refusée', !!(await a.from('stock').insert({ foyer_id: fb.id, produit_id: pb.id, quantite: 1 })).error);
 v('produit du voisin non rattachable', !!(await a.from('stock').insert({ produit_id: pb.id, quantite: 1 })).error);
 v('déplacer sa ligne chez le voisin refusé', !!(await a.from('produits').update({ foyer_id: fb.id }).eq('id', pa.id)).error);
+const lb = (await lire(b, 'listes'))[0], la = (await lire(a, 'listes'))[0];
+v('liste du voisin non utilisable', String(await rpc(a, 'ajouter_liste', { p_nom: 'Lait', p_liste_id: lb.id })).startsWith('ERR'));
+v('liste créée chez le voisin refusée', !!(await a.from('listes').insert({ foyer_id: fb.id, nom: 'Pirate' })).error);
+await a.from('listes').update({ nom: 'Pirate' }).eq('id', lb.id); await a.from('listes').delete().eq('id', lb.id); v('liste du voisin intacte', (await lire(b, 'listes'))[0]?.nom === 'Fête');
+await rpc(a, 'ajouter_liste', { p_nom: 'Œufs', p_liste_id: la.id }); await rpc(a, 'ajouter_liste', { p_nom: 'Œufs', p_quantite: 2, p_liste_id: la.id }); await rpc(a, 'ajouter_liste', { p_nom: 'Œufs' });
+v('même produit additionné par liste', (await lire(a, 'liste')).map(l => [!!l.liste_id, l.quantite]).sort().join('|') === 'false,2|true,3', await lire(a, 'liste'));
+await a.from('listes').delete().eq('id', la.id); v('supprimer une liste garde la principale', (await lire(a, 'liste')).length === 1);
 v('se nommer membre directement refusé', !!(await x.from('membres').insert({ user_id: x.uid, foyer_id: fb.id })).error);
 v('changer son rôle directement refusé', !!(await a.from('membres').update({ foyer_id: fb.id }).eq('user_id', a.uid)).error);
 v('créer un code à la main refusé', !!(await a.from('invitations').insert({ code: 'AAAAAAAA', foyer_id: fb.id })).error);
