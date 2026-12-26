@@ -4,6 +4,7 @@ export const jourLocal = (d = new Date()) => `${d.getFullYear()}-${deuxChiffres(
 const versDate = s => { const [a, m, j] = s.split('-').map(Number); return new Date(a, m - 1, j); };
 export const joursRestants = (s, auj = jourLocal()) => Math.round((versDate(s) - versDate(auj)) / 864e5);
 export const dateCourte = s => versDate(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', ...(s.slice(0, 4) !== jourLocal().slice(0, 4) && Math.abs(joursRestants(s)) > 90 ? { year: 'numeric' } : {}) });
+export const dateLongue = s => versDate(s).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
 export const euros = n => Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 export const lireNombre = s => { const t = String(s ?? '').trim().replace(/[\s€]/g, '').replace(',', '.'); return /^\d+(\.\d{1,2})?$/.test(t) ? Number(t) : null; };
 export function etatDate(s, auj) {
@@ -14,6 +15,26 @@ export function etatDate(s, auj) {
   if (j === 1) return { texte: 'Périme demain', niveau: 0 };
   if (j <= 4) return { texte: `${dateCourte(s)} (${j} jours)`, niveau: 1 };
   return { texte: dateCourte(s), niveau: 2 };
+}
+// Date de péremption dans un texte lu sur un emballage : la plus tardive des dates plausibles, sinon null.
+const MOIS = [/^JAN/, /^F[EB]/, /^MAR/, /^A[VP]R/, /^MA[IY]/, /^JUI?N/, /^JU[I]?L/, /^A(OU|UG)/, /^SEP/, /^OCT/, /^NOV/, /^DEC/];
+export function lireDate(texte, auj = jourLocal()) {
+  const t = String(texte ?? '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[0-9OQILSB]*\d[0-9OQILSB]*/g, x => x.replace(/[OQ]/g, '0').replace(/[IL]/g, '1').replace(/S/g, '5').replace(/B/g, '8')); // confusions fréquentes, seulement à côté d'un chiffre
+  const an = +auj.slice(0, 4), oui = [];
+  const voir = (j, m, a, liste = oui) => { a = +a < 100 ? 2000 + +a : +a; m = +m; const fin = new Date(a, m, 0).getDate(); j = j ? +j : fin; if (m < 1 || m > 12 || j < 1 || j > fin) return; const s = `${a}-${deuxChiffres(m)}-${deuxChiffres(j)}`, r = joursRestants(s, auj); if (r >= -60 && r <= 2200) liste.push(s); };
+  const mot = x => MOIS.findIndex(r => r.test(x)) + 1, S = '\\s*[/.\\-]\\s*', chaque = (re, f) => { for (const x of t.matchAll(new RegExp(re, 'g'))) f(x); };
+  chaque(`(?<!\\d)(20\\d\\d)${S}(\\d\\d)${S}(\\d\\d)(?!\\d)`, x => voir(x[3], x[2], x[1]));
+  chaque(`(?<![\\d/.\\-])(\\d{1,2})(?:${S}|\\s+)(\\d{1,2})(?:${S}|\\s+)(20\\d\\d|\\d\\d)(?![\\d:])`, x => voir(x[1], x[2], x[3]));
+  chaque('(?<!\\d)(\\d{1,2})[\\s/.\\-]*([A-Z]{3,9})[\\s/.\\-]*(20\\d\\d|\\d\\d)(?![\\d:])', x => voir(x[1], mot(x[2]), x[3]));
+  if (!oui.length) { // sans jour : fin du mois
+    chaque(`(?<![\\d/.\\-])(\\d\\d)${S}(20\\d\\d)(?!\\d)`, x => voir(0, x[1], x[2])); chaque('(?<![A-Z\\d])([A-Z]{3,9})[\\s/.\\-]*(20\\d\\d)(?!\\d)', x => voir(0, mot(x[1]), x[2]));
+  }
+  if (!oui.length) { // sans année : la date la plus proche d'aujourd'hui
+    const proche = (j, m) => { const c = []; for (const a of [an - 1, an, an + 1]) voir(j, m, a, c); c.sort((x, y) => Math.abs(joursRestants(x, auj)) - Math.abs(joursRestants(y, auj))); if (c[0]) oui.push(c[0]); };
+    chaque('(?<![\\d/.\\-])(\\d\\d)\\s*/\\s*(\\d\\d)(?!\\s*[\\d/.\\-])', x => proche(x[1], x[2])); chaque('(?<!\\d)(\\d{1,2})[\\s.\\-]*([A-Z]{3,9})(?![\\s/.\\-]*\\d)', x => proche(x[1], mot(x[2])));
+  }
+  return oui.sort().at(-1) ?? null;
 }
 export const parDate = (a, b) => (a.peremption ?? '9999').localeCompare(b.peremption ?? '9999');
 

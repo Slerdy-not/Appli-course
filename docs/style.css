@@ -55,3 +55,10 @@ nav.bas [aria-current]{color:var(--v);font-weight:600}
 .erreur{color:var(--r);font-weight:500}.attente{padding:40px 20px;text-align:center}
 .vide{padding:28px 8px;text-align:center;color:var(--g)}
 ol{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:10px}
+.avec{display:flex;align-items:flex-end;gap:10px}.avec .champ{flex:1}.avec button{padding:0 14px;min-height:50px}.avec+.fin{margin-top:-8px}
+dialog.scan{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:#000;color:#fff;overflow:hidden}
+.scan video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cadre{position:absolute;left:6%;width:88%;top:50%;transform:translateY(-50%);border:3px solid var(--j);border-radius:18px;box-shadow:0 0 0 100vmax rgba(10,22,16,.55)}
+.scan-haut,.scan-bas{position:absolute;left:0;right:0;padding:20px;display:flex;flex-direction:column;gap:8px;text-align:center}
+.scan-haut{top:env(safe-area-inset-top)}.scan-haut h2{font-size:26px}.trouve{align-self:center;background:var(--j);color:var(--n);font-weight:600;border-radius:12px;padding:8px 14px}.scan-bas{bottom:env(safe-area-inset-bottom);flex-direction:row;gap:12px}.scan-bas>*{flex:1}
+.scan-bas button{background:var(--n)}.scan-bas input{position:absolute;opacity:0;width:1px;height:1px}

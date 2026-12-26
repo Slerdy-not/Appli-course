@@ -2,6 +2,7 @@ import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import RECETTES from './recettes.js';
 import { DESSINS, ICONES } from './dessins.js';
 import * as O from './outils.js';
+import { scanner, chercherProduit } from './scan.js';
 
 // ---------- Affichage sûr : tout texte inséré dans h`` est échappé ----------
 class Brut { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -78,6 +79,8 @@ const nombre = n => Number(n).toLocaleString('fr-FR');
 const pluriel = (n, s, p) => `${n} ${n > 1 ? p : s}`;
 const suggestions = () => h`<datalist id="noms">${[...new Set(D.produits.map(p => p.nom))].map(n => h`<option value="${n}"></option>`)}</datalist><datalist id="magasins">${D.magasins.map(m => h`<option value="${m.nom}"></option>`)}</datalist>`;
 
+const SCAN = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="margin-right:8px;flex:none"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M8 8v8M12 8v8M16 8v8"/></svg>';
+
 // ---------- Écrans ----------
 const E = {
   compte() {
@@ -116,7 +119,7 @@ const E = {
     const s = D.stock.filter(x => x.emplacement === etat.lieu);
     return h`${tete('fb', 'Frigo', 'Ce qui reste, du plus urgent au moins urgent')}<main>${onglets('lieu', LIEUX, etat.lieu)}
     ${s.length ? h`<ul class="lignes pousse">${s.map(x => h`<li><span class="pousse"><span class="nom">${x.nom}</span>${pastille(x.peremption)} <span class="fin">${x.format}</span></span><button class="rond" data-a="moins" data-v="${x.id}" aria-label="Retirer un : ${x.nom}">−</button><span class="qte">${nombre(x.quantite)}</span><button class="rond" data-a="plus" data-v="${x.id}" aria-label="Ajouter un : ${x.nom}">+</button></li>`)}</ul>` : h`<p class="vide pousse">Rien ici pour l'instant.</p>`}
-    <a class="bouton" href="#ajout">Ajouter un produit et sa date</a></main>${bas('frigo')}`;
+    <div class="duo"><a class="bouton" href="#ajout-scan">${brut(SCAN)}Scanner</a><a class="bouton doux" href="#ajout">Ajouter à la main</a></div></main>${bas('frigo')}`;
   },
   produits() {
     const q = O.simple(etat.cherche), ps = D.produits.filter(p => O.simple(p.nom).includes(q)).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
@@ -147,13 +150,13 @@ const E = {
   },
   ajout(id) {
     const l = D.liste.find(x => 'l-' + x.id === id), dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
-    return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main><form class="pousse" data-f="stock" data-v="${l?.id}">
+    return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main>${!l && h`<button data-a="scancode">${brut(SCAN)}Scanner le produit et sa date</button>`}<form class="pousse" data-f="stock" data-v="${l?.id}">
     ${champ('nom', 'Produit', `required maxlength="80" list="noms" autocomplete="off" placeholder="Yaourt nature" ${val(l?.nom)}`)}
     <div class="duo">${champ('format', 'Format', `maxlength="40" autocomplete="off" placeholder="1 l, 500 g…" ${val(l?.format)}`)}${champ('quantite', 'Quantité', `required inputmode="decimal" autocomplete="off" ${val(l ? String(l.quantite).replace('.', ',') : '1')}`)}</div>
-    ${champ('peremption', 'Date de péremption', 'type="date"', 'Laisse vide si le produit n\'en a pas')}
+    <div class="avec">${champ('peremption', 'Date de péremption', 'type="date"')}<button type="button" class="doux" data-a="scandate">${brut(SCAN)}Lire la date</button></div><p class="fin" id="aidedate">Laisse vide si le produit n'en a pas.</p>
     <label class="champ">Emplacement<select id="emplacement" name="emplacement">${LIEUX.map(([v, t]) => h`<option value="${v}" ${brut(v === etat.lieu ? 'selected' : '')}>${t}</option>`)}</select></label>
     <div class="duo">${champ('prix', 'Prix d\'un seul (€)', 'inputmode="decimal" autocomplete="off" placeholder="Facultatif"')}${champ('magasin', 'Magasin', `maxlength="60" list="magasins" autocomplete="off" placeholder="Facultatif" ${val(l && dern?.releve_le === O.jourLocal() ? D.magasin.get(dern.magasin_id) : '')}`)}</div>
-    <p class="fin">Le prix sert à comparer les magasins et s'ajoute à tes dépenses du mois.</p><p class="erreur" role="alert" hidden></p><button>${l ? 'Ranger' : 'Ajouter'}</button></form>${suggestions()}</main>`;
+    <p class="fin">Le prix sert à comparer les magasins et s'ajoute à tes dépenses du mois. Les noms trouvés au scan viennent d'Open Food Facts.</p><p class="erreur" role="alert" hidden></p><button>${l ? 'Ranger' : 'Ajouter'}</button></form>${suggestions()}</main>`;
   },
   depenses() {
     const auj = O.jourLocal(), m = O.mois(auj, etat.mois), d = O.depensesDuMois(D.depenses, m), av = O.depensesDuMois(D.depenses, O.mois(auj, etat.mois - 1)), max = d.magasins[0]?.total, ec = Math.round((d.total - av.total) * 100) / 100;
@@ -198,9 +201,27 @@ const A = { // boutons
   async quitter() { if (confirm(D.membres.length === 1 ? 'Tu es seul dans cette famille : la quitter efface définitivement le frigo, la liste, les prix et les dépenses. Continuer ?' : 'Quitter la famille ? Tu ne verras plus son frigo ni sa liste.')) { await rpc('quitter_foyer'); location.hash = ''; } },
   async supprimer() { if (confirm('Supprimer définitivement ton compte ?' + (D.membres.length === 1 ? ' Toutes les données de la famille seront effacées.' : '')) ) { await rpc('supprimer_mon_compte'); await db.auth.signOut({ scope: 'local' }); info('Ton compte est supprimé.'); } },
   async oterdepense(v) { const { libelle, montant, magasin, jour } = sur(v, D.depenses); await appel(db.from('depenses').delete().eq('id', v)); info('Dépense supprimée.', 'Annuler', () => faire(() => appel(db.from('depenses').insert({ libelle, montant, magasin, jour })))); },
+  async scancode() { // le nom, puis la date, sans fermer l'appareil photo
+    const f = $('form[data-f=stock]'); if (!f) return; let trouver = null;
+    const lu = await scanner(['code', 'date'], c => {
+      const connu = codes()[c]; trouver = connu ? Promise.resolve(connu) : chercherProduit(c).catch(() => undefined);
+      return trouver.then(p => p ? `${p.nom} trouvé` : p === null ? 'Produit inconnu : tu écriras son nom' : 'Nom introuvable : tu l\'écriras');
+    });
+    if (!lu.code || !f.isConnected) return;
+    f.dataset.code = lu.code; if (lu.date) poserDate(lu.date); info('Recherche du produit…');
+    const p = await trouver; if (!f.isConnected) return info();
+    f.nom.value = p?.nom ?? ''; f.format.value = p?.format ?? '';
+    if (p) info(lu.date ? `${p.nom}, ${O.dateLongue(lu.date)}. Vérifie la date.` : `${p.nom} trouvé. Écris sa date si besoin.`);
+    else { info('Écris le nom du produit, ce téléphone le retiendra.'); f.nom.focus(); }
+  },
+  async scandate() { const { date } = await scanner(['date']); if (date && $('#peremption')) { poserDate(date); info(`Date lue : ${O.dateLongue(date)}. Vérifie-la.`); } },
   exporter() { const d = Object.fromEntries(TABLES.filter(t => t !== 'invitations').map(t => [t, D[t]])), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], { type: 'application/json' })); a.download = `appli-course-${O.jourLocal()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
 };
 const besoin = (v, m) => { if (v == null || v <= 0) throw { clair: m }; return v; };
+const poserDate = d => { $('#peremption').value = d; $('#aidedate').textContent = `Date lue : ${O.dateLongue(d)}. Vérifie-la sur l'emballage.`; };
+// Noms déjà donnés à un code-barres sur ce téléphone.
+const codes = () => { try { return JSON.parse(localStorage.getItem('codes') ?? '{}'); } catch { return {}; } };
+const retenir = (c, p) => { try { localStorage.setItem('codes', JSON.stringify(Object.fromEntries([...Object.entries(codes()).filter(([k]) => k !== c), [c, p]].slice(-500)))); } catch { /* stockage plein ou bloqué */ } };
 const F = { // formulaires
   async inscrire(x) { const d = await appel(db.auth.signUp({ email: x.mail.trim(), password: x.mdp, options: { data: { nom: x.nom.trim() }, emailRedirectTo: location.origin + location.pathname } })); if (!d.session) { etat.compte = 1; dessiner(); info('Regarde tes mails et confirme ton adresse, puis connecte-toi.'); } },
   async connecter(x) { await appel(db.auth.signInWithPassword({ email: x.mail.trim(), password: x.mdp })); },
@@ -209,9 +230,10 @@ const F = { // formulaires
   async rejoindre(x) { const r = await rpc('rejoindre_foyer', { p_code: x.code }); if (r !== 'ok') throw { clair: r === 'invalide' ? 'Ce code n\'est pas valable. Il a peut-être expiré ou déjà servi.' : 'Trop d\'essais. Réessaie dans une heure.' }; location.hash = ''; },
   async listeplus(x) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(x.nom)); await rpc('ajouter_liste', { p_nom: p[0]?.nom ?? x.nom, p_format: p.length === 1 ? p[0].format : '' }); },
   async prix(x, v) { await rpc('noter_prix', { p_produit: v, p_magasin: x.magasin, p_prix: besoin(O.lireNombre(x.prix), 'Écris le prix comme ceci : 1,15'), p_jour: O.jourLocal() }); info('Prix noté.'); },
-  async stock(x, v) {
+  async stock(x, v, f) {
     const q = besoin(O.lireNombre(x.quantite), 'La quantité doit être un nombre plus grand que 0.'), prix = x.prix.trim() ? besoin(O.lireNombre(x.prix), 'Écris le prix comme ceci : 1,15') : null;
     await rpc('ajouter_stock', { p_nom: x.nom, p_format: x.format, p_quantite: q, p_peremption: x.peremption || null, p_emplacement: x.emplacement, p_prix: prix, p_magasin: x.magasin, p_liste: v || null, p_jour: O.jourLocal() });
+    if (f.dataset.code) retenir(f.dataset.code, { nom: x.nom.trim(), format: x.format.trim() });
     etat.lieu = x.emplacement; await charger(); const suite = v && D.liste.find(l => l.coche); info(`${x.nom.trim()} est rangé.`); location.hash = suite ? 'ajout-l-' + suite.id : 'frigo';
   },
   async depense(x) { await appel(db.from('depenses').insert({ libelle: x.libelle.trim(), montant: besoin(O.lireNombre(x.montant), 'Écris le montant comme ceci : 42,50'), magasin: x.magasin.trim(), jour: x.jour })); location.hash = 'depenses'; }
@@ -225,14 +247,14 @@ app.addEventListener('click', async e => {
 app.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, b = f.querySelector('button:not([type=button])'), err = f.querySelector('.erreur'); if (b.disabled) return;
   b.disabled = true; if (err) err.hidden = true;
-  try { await F[f.dataset.f](Object.fromEntries(new FormData(f)), f.dataset.v); f.reset(); if (session) { document.activeElement?.blur(); await actualiser(); } }
+  try { await F[f.dataset.f](Object.fromEntries(new FormData(f)), f.dataset.v, f); f.reset(); if (session) { document.activeElement?.blur(); await actualiser(); } }
   catch (x) { const m = x?.clair ?? expliquer(x); if (err) { err.textContent = m; err.hidden = false; } else info(m); } finally { b.disabled = false; }
 });
 app.addEventListener('input', e => { // recherche, et format repris du produit connu
   if (e.target.id === 'cherche') { etat.cherche = e.target.value; const p = e.target.selectionStart; dessiner(); const c = $('#cherche'); c.focus(); c.setSelectionRange(p, p); }
   if (e.target.id === 'nom' && $('#format') && !$('#format').value) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(e.target.value)); if (p.length === 1) $('#format').value = p[0].format; }
 });
-addEventListener('hashchange', () => dessiner());
+addEventListener('hashchange', () => { dessiner(); if (location.hash === '#ajout-scan') { history.replaceState(null, '', '#ajout'); faire(A.scancode); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) actualiser(); });
 addEventListener('online', () => actualiser());
 

@@ -21,7 +21,7 @@ export const demarrer = (port, site) => new Promise(ok => { const s = http.creat
     if (!u.pathname.startsWith('/rest/v1/')) {
       const f = path.join(site, u.pathname === '/' ? 'index.html' : u.pathname);
       if (!site || !fs.existsSync(f)) { r.writeHead(404); return r.end(); }
-      r.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.woff2': 'font/woff2' }[path.extname(f)] || 'text/plain' }); return r.end(fs.readFileSync(f)); }
+      r.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.woff2': 'font/woff2', '.wasm': 'application/wasm' }[path.extname(f)] || 'text/plain' }); return r.end(fs.readFileSync(f)); }
     const t = (q.headers.authorization || '').slice(7).split('.')[1];
     let claims = {}; try { claims = JSON.parse(Buffer.from(t, 'base64url')); } catch {}
     const c = await pool.connect();

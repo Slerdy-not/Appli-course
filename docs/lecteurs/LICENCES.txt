@@ -1,0 +1,5 @@
+zxing.js, zxing_reader.wasm : zxing-wasm 3.1.9, licence MIT, https://github.com/Sec-ant/zxing-wasm (contient zxing-cpp, licence Apache 2.0)
+tesseract.min.js, worker.min.js : tesseract.js 7.0.0, licence Apache 2.0, https://github.com/naptha/tesseract.js
+tesseract-core-*.wasm.js : tesseract.js-core 7.0.0, licence Apache 2.0, https://github.com/naptha/tesseract.js-core
+eng.traineddata.gz : @tesseract.js-data/eng 1.0.0 (4.0.0_best_int), données Tesseract, licence Apache 2.0
+Noms des produits : Open Food Facts, licence ODbL, https://world.openfoodfacts.org
