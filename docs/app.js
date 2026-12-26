@@ -3,7 +3,8 @@ import RECETTES from './recettes.js';
 import { DESSINS, ICONES } from './dessins.js';
 import * as O from './outils.js';
 import { chercherCatalogue, chercherProduit, prixReleves, ENSEIGNES, PARIS } from './catalogue.js';
-import { scanner } from './scan.js';
+import { scanner, lirePhotoTicket, lirePhotoProduit } from './scan.js';
+import { lireTicket, reunir, lieuProbable, comprendreEmballage } from './lecture.js';
 
 // ---------- Affichage sûr : tout texte inséré dans h`` est échappé ----------
 class Brut { constructor(s) { this.s = s; } toString() { return this.s; } }
@@ -16,7 +17,7 @@ const app = $('#app');
 const db = SUPABASE_URL ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 const TABLES = ['profils', 'foyers', 'membres', 'invitations', 'magasins', 'produits', 'stock', 'prix', 'liste', 'depenses'];
 let session = null, D = null, canal = null, nouveauMdp = false, panne = false;
-const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix' };
+const etat = { compte: 0, lieu: 'frigo', produit: null, cherche: '', mois: 0, cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, tri: 'prix', ticket: null };
 const LIEUX = [['frigo', 'Frigo'], ['congelateur', 'Congélateur'], ['placard', 'Placard']];
 
 // ---------- Messages ----------
@@ -58,7 +59,7 @@ async function actualiser() {
   if (!session) return;
   try { await charger(); } catch (e) { if (!D) { panne = true; dessiner(); } else info(expliquer(e)); return; }
   ecouter(); const a = document.activeElement; // ne jamais effacer ce que la personne est en train d'écrire
-  if (!(app.contains(a) && a.matches('input:not([type=checkbox]),select')) && !['ajout', 'depense'].includes(route()[0])) dessiner();
+  if (!(app.contains(a) && a.matches('input:not([type=checkbox]),select')) && !['ajout', 'depense', 'ticket'].includes(route()[0])) dessiner();
 }
 function ecouter() {
   const f = D?.foyer?.id; if (canal?.foyer === f) return;
@@ -81,6 +82,8 @@ const pluriel = (n, s, p) => `${n} ${n > 1 ? p : s}`;
 const suggestions = () => h`<datalist id="noms">${[...new Set(D.produits.map(p => p.nom))].map(n => h`<option value="${n}"></option>`)}</datalist><datalist id="magasins">${D.magasins.map(m => h`<option value="${m.nom}"></option>`)}</datalist>`;
 
 const SCAN = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="margin-right:8px;flex:none"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M8 8v8M12 8v8M16 8v8"/></svg>';
+
+const photo = (id, l, plusieurs) => h`<label class="bouton doux">${l}<input class="cache" id="${id}" type="file" accept="image/*" ${brut(plusieurs ? 'multiple' : '')}></label>`;
 
 // ---------- Écrans ----------
 const E = {
@@ -120,7 +123,7 @@ const E = {
     const tout = etat.lieu === 'tout', s = D.stock.filter(x => tout || x.emplacement === etat.lieu), nb = v => D.stock.filter(x => v === 'tout' || x.emplacement === v).length;
     return h`${tete('fb', 'Frigo', 'Ce qui reste, du plus urgent au moins urgent')}<main>${onglets('lieu', [['tout', 'Tout'], ...LIEUX].map(([v, l]) => [v, h`${l}<small>${nb(v)}</small>`]), etat.lieu)}
     ${s.length ? h`<ul class="lignes pousse">${s.map(x => h`<li><span class="pousse"><span class="nom">${x.nom}</span>${pastille(x.peremption)} <span class="fin">${sousNom(x.format, tout && LIEUX.find(l => l[0] === x.emplacement)[1])}</span></span><button class="rond" data-a="moins" data-v="${x.id}" aria-label="Retirer un : ${x.nom}">−</button><span class="qte">${nombre(x.quantite)}</span><button class="rond" data-a="plus" data-v="${x.id}" aria-label="Ajouter un : ${x.nom}">+</button></li>`)}</ul>` : h`<p class="vide pousse">Rien ici pour l'instant.</p>`}
-    <div class="duo"><a class="bouton" href="#ajout-scan">${brut(SCAN)}Scanner</a><a class="bouton doux" href="#ajout">Ajouter à la main</a></div></main>${bas('frigo')}`;
+    <div class="duo"><a class="bouton" href="#ajout-scan">${brut(SCAN)}Scanner</a><a class="bouton doux" href="#ajout">Ajouter à la main</a></div><a class="bouton doux" href="#ticket">Ticket de caisse</a></main>${bas('frigo')}`;
   },
   produits() {
     const q = O.simple(etat.cherche), ps = D.produits.filter(p => O.simple(p.nom).includes(q)).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
@@ -128,8 +131,8 @@ const E = {
     ${ps.length ? h`<ul style="display:grid;gap:12px">${ps.map(p => {
       const px = D.derniers.get(p.id) ?? [], max = Math.max(...px.map(x => x.prix)), ouvert = etat.produit === p.id, reste = D.stock.filter(s => s.produit_id === p.id).reduce((a, s) => a + s.quantite, 0);
       return h`<li class="carte bord"><button class="produit" data-a="produit" data-v="${p.id}" aria-expanded="${ouvert}"><span><span class="nom">${p.nom}</span><span class="fin">${sousNom(p.format, px[0] ? `moins cher chez ${D.magasin.get(px[0].magasin)}` : 'aucun prix noté')}</span></span><span class="val">${px[0] ? O.euros(px[0].prix) : ''}</span></button>
-      ${ouvert && h`<p class="fin">${reste ? `Il en reste ${nombre(reste)} à la maison` : 'Il n\'en reste plus à la maison'}</p>${px.length > 0 && h`<ul style="display:grid;gap:12px">${px.map((x, i) => h`<li class="${i === 0 && 'top'}"><span class="rang"><span>${D.magasin.get(x.magasin)}${i === 0 && px.length > 1 && ' · le moins cher'}</span><span>${O.euros(x.prix)}</span></span><span class="barre" style="display:block"><i style="width:${x.prix / max * 100}%"></i></span><span class="fin" style="font-weight:400">Relevé le ${O.dateCourte(x.le)}${O.joursRestants(x.le) < -60 && ', à vérifier'}</span></li>`)}</ul>`}
-      <form data-f="prix" data-v="${p.id}"><div class="duo">${champ('magasin', 'Magasin', 'required maxlength="60" list="magasins" autocomplete="off"')}${champ('prix', 'Prix (€)', 'required inputmode="decimal" autocomplete="off" placeholder="1,15"')}</div><p class="erreur" role="alert" hidden></p><div class="duo"><button>Noter ce prix</button><button type="button" class="doux" data-a="enliste" data-v="${p.id}">Mettre en liste</button></div></form>`}</li>`; })}</ul>${suggestions()}`
+      ${ouvert && h`<p class="fin">${reste ? `Il en reste ${nombre(reste)} à la maison` : 'Il n\'en reste plus à la maison'}</p>${px.length > 0 && h`<ul style="display:grid;gap:12px">${px.map((x, i) => h`<li class="${i === 0 && 'top'}"><span class="rang"><span>${D.magasin.get(x.magasin)}${i === 0 && px.length > 1 && ' · le moins cher'}</span><span>${O.euros(x.prix)}</span></span><span class="barre" style="display:block"><i style="width:${x.prix / max * 100}%"></i></span><span class="fin" style="font-weight:400">${O.prixUnite(x.prix, p.format) && O.prixUnite(x.prix, p.format) + '. '}Relevé le ${O.dateCourte(x.le)}${O.joursRestants(x.le) < -60 && ', à vérifier'}</span></li>`)}</ul>`}
+      <form data-f="prix" data-v="${p.id}" data-format="${p.format}"><div class="duo">${champ('magasin', 'Magasin', 'required maxlength="60" list="magasins" autocomplete="off"')}${champ('prix', 'Prix (€)', 'required inputmode="decimal" autocomplete="off" placeholder="1,15"')}</div><p class="unite" id="unite" aria-live="polite" hidden></p><p class="erreur" role="alert" hidden></p><div class="duo"><button>Noter ce prix</button><button type="button" class="doux" data-a="enliste" data-v="${p.id}">Mettre en liste</button></div></form>`}</li>`; })}</ul>${suggestions()}`
       : h`<p class="vide">${q ? 'Aucun produit ne correspond.' : 'Tes produits apparaîtront ici dès que tu en ajoutes un à la liste ou au frigo.'}</p>`}</main>${bas('produits')}`;
   },
   catalogue() {
@@ -141,7 +144,7 @@ const E = {
     <p class="erreur" role="alert" hidden></p><button>Chercher</button></form>
     ${onglets('zone', [['paris', 'Région parisienne'], ['moi', 'Autour de moi']], z.moi ? 'moi' : 'paris')}
     ${c.res?.length > 0 && h`<div class="rang"><h2>${pluriel(c.res.length, 'produit', 'produits')}</h2></div>${onglets('tri', [['prix', 'Moins cher'], ['km', 'Plus proche']], etat.tri)}<ul style="display:grid;gap:12px">${c.res.slice(0, c.montre).map((p, i) => { const l = lignes(p), f = c.france?.[p.code]?.[0]; return h`<li class="carte bord"><div><span class="nom">${p.nom}</span><span class="fin">${p.format}</span></div>
-      ${l.length ? h`<ul style="display:grid;gap:8px">${l.map(x => h`<li class="rang"><span>${sousNom(x.magasin, x.ville)}<span class="fin" style="display:block">à ${km(x.km)}, vu le ${O.dateCourte(x.le)}</span></span><b>${O.euros(x.prix)}</b></li>`)}</ul>` : h`<p class="fin">${!c.prix ? 'Recherche des prix…' : f ? `Pas de prix ${ou}. Ailleurs en France : ${O.euros(f.prix)} chez ${f.magasin}, le ${O.dateCourte(f.le)}` : `Aucun prix connu ${ou}`}</p>`}
+      ${l.length ? h`<ul style="display:grid;gap:8px">${l.map(x => h`<li class="rang"><span>${sousNom(x.magasin, x.ville)}<span class="fin" style="display:block">à ${km(x.km)}, vu le ${O.dateCourte(x.le)}</span></span><span style="text-align:right"><b>${O.euros(x.prix)}</b><span class="fin" style="display:block">${O.prixUnite(x.prix, p.format)}</span></span></li>`)}</ul>` : h`<p class="fin">${!c.prix ? 'Recherche des prix…' : f ? `Pas de prix ${ou}. Ailleurs en France : ${O.euros(f.prix)} chez ${f.magasin}, le ${O.dateCourte(f.le)}` : `Aucun prix connu ${ou}`}</p>`}
       <div class="duo"><button data-a="catliste" data-v="${i}">Mettre en liste</button><button class="doux" data-a="catstock" data-v="${i}">J'en ai</button></div></li>`; })}</ul>${c.res.length > c.montre && h`<button class="doux" data-a="plusde">Voir plus de produits</button>`}`}
     ${c.res?.length === 0 && h`<p class="vide">Aucun produit trouvé. Essaie avec moins de mots, ou avec toutes les enseignes.</p>`}
     <p class="fin">Produits et prix : Open Food Facts et Open Prices, remplis par des bénévoles. Un prix peut avoir changé. Avec « Autour de moi », ta position est arrondie à 1 km environ avant d'être envoyée à Open Prices, et elle n'est pas enregistrée.</p></main>${bas('produits')}`;
@@ -165,21 +168,32 @@ const E = {
   },
   ajout(id) {
     const l = D.liste.find(x => 'l-' + x.id === id), cat = id === 'cat' ? etat.cat.choix : null, dern = [...D.prix].sort((a, b) => b.note_le.localeCompare(a.note_le))[0];
-    return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main>${!l && !cat && h`<button data-a="scancode">${brut(SCAN)}Scanner le produit</button>`}<form class="pousse" data-f="stock" data-v="${l?.id}">
+    return h`${tete('fb', l ? 'Ranger un achat' : 'Ajouter un produit', 'Il sera visible par toute la famille', l ? ['liste', 'Liste'] : ['frigo', 'Frigo'])}<main>${!l && !cat && h`<button data-a="scancode">${brut(SCAN)}Scanner le produit</button>${photo('photoproduit', 'Photo du produit')}`}<div id="autres" hidden></div><form class="pousse" data-f="stock" data-v="${l?.id}">
     ${champ('nom', 'Produit', `required maxlength="80" list="noms" autocomplete="off" placeholder="Nom, ou numéro du code-barres" ${val(l?.nom ?? cat?.nom)}`)}
     <div class="duo">${champ('format', 'Format', `maxlength="40" autocomplete="off" placeholder="1 l, 500 g…" ${val(l?.format ?? cat?.format)}`)}${champ('quantite', 'Quantité', `required inputmode="decimal" autocomplete="off" ${val(l ? String(l.quantite).replace('.', ',') : '1')}`)}</div>
     <div class="avec">${champ('peremption', 'Date de péremption', 'type="date"')}<button type="button" class="doux" data-a="scandate">${brut(SCAN)}Lire la date</button></div><p class="fin" id="aidedate">Laisse vide si le produit n'en a pas.</p>
     <label class="champ">Emplacement<select id="emplacement" name="emplacement">${LIEUX.map(([v, t]) => h`<option value="${v}" ${brut(v === etat.lieu ? 'selected' : '')}>${t}</option>`)}</select></label>
     <div class="duo">${champ('prix', 'Prix d\'un seul (€)', 'inputmode="decimal" autocomplete="off" placeholder="Facultatif"')}${champ('magasin', 'Magasin', `maxlength="60" list="magasins" autocomplete="off" placeholder="Facultatif" ${val(l && dern?.releve_le === O.jourLocal() ? D.magasin.get(dern.magasin_id) : '')}`)}</div>
-    <p class="fin">Le prix sert à comparer les magasins et s'ajoute à tes dépenses du mois. Les noms trouvés au scan viennent d'Open Food Facts.</p><p class="erreur" role="alert" hidden></p><button>${l ? 'Ranger' : 'Ajouter'}</button></form>${suggestions()}</main>`;
+    <p class="unite" id="unite" aria-live="polite" hidden></p><p class="fin">Le prix sert à comparer les magasins et s'ajoute à tes dépenses du mois. Les noms trouvés au scan viennent d'Open Food Facts. Une photo reste sur ton téléphone : seuls quelques mots lus dessus servent à chercher le produit.</p><p class="erreur" role="alert" hidden></p><button>${l ? 'Ranger' : 'Ajouter'}</button></form>${suggestions()}</main>`;
   },
   depenses() {
     const auj = O.jourLocal(), m = O.mois(auj, etat.mois), d = O.depensesDuMois(D.depenses, m), av = O.depensesDuMois(D.depenses, O.mois(auj, etat.mois - 1)), max = d.magasins[0]?.total, ec = Math.round((d.total - av.total) * 100) / 100;
     return h`${tete('fv', 'Dépenses du mois', 'Pour toute la famille', ['', 'Accueil'])}<main><div class="rang"><button class="rond" data-a="mois" data-v="-1" aria-label="Mois précédent">‹</button><h2>${O.nomMois(m)}</h2><button class="rond" data-a="mois" data-v="1" aria-label="Mois suivant" ${brut(etat.mois >= 0 ? 'disabled' : '')}>›</button></div>
     <section class="carte fj"><p class="gros">${O.euros(d.total)}</p>${av.total > 0 && h`<p>${ec === 0 ? 'Autant qu\'en' : `${O.euros(Math.abs(ec))} de ${ec > 0 ? 'plus' : 'moins'} qu'en`} ${O.nomMois(O.mois(auj, etat.mois - 1))}${etat.mois === 0 && ' (mois entier)'}</p>`}</section>
     ${d.magasins.length > 0 && h`<section><h2 style="margin-bottom:12px">Par magasin</h2><ul style="display:grid;gap:12px">${d.magasins.map(x => h`<li class="top"><span class="rang"><span>${x.nom}</span><span>${O.euros(x.total)}</span></span><span class="barre" style="display:block"><i style="width:${x.total / max * 100}%"></i></span></li>`)}</ul></section>`}
-    <a class="bouton" href="#depense">Ajouter une dépense</a>
+    <div class="duo"><a class="bouton" href="#ticket">Ticket de caisse</a><a class="bouton doux" href="#depense">À la main</a></div>
     <section><h2>Détail</h2>${d.lignes.length ? h`<ul class="lignes">${d.lignes.map(x => h`<li><span class="pousse"><span class="nom">${x.libelle}</span><span class="fin">${sousNom(O.dateCourte(x.jour), x.magasin)}</span></span><span class="val">${O.euros(x.montant)}</span><button class="croix" data-a="oterdepense" data-v="${x.id}" aria-label="Supprimer ${x.libelle}, ${O.euros(x.montant)}">×</button></li>`)}</ul>` : h`<p class="vide">Aucune dépense ce mois-ci. Elles s'ajoutent quand tu ranges un achat avec son prix.</p>`}</section></main>`;
+  },
+  ticket() {
+    const t = etat.ticket; if (!t) return h`${tete('fv', 'Ticket de caisse', 'Tes achats, leurs prix et la dépense en une fois', ['frigo', 'Frigo'])}<main><p>Prends le ticket en photo, ou choisis une photo déjà prise.</p><ul class="conseils"><li>Pose-le bien à plat, dans une bonne lumière.</li><li>Remplis la photo avec le ticket, sans couper les prix.</li><li>S'il est long, prends plusieurs photos, de haut en bas.</li></ul>${photo('phototicket', 'Prendre ou choisir une photo', true)}<p class="fin" id="lecture" role="status"></p><p class="fin">La photo reste sur ton téléphone. Tu vérifies tout avant d'enregistrer.</p></main>`;
+    const choix = [...LIEUX, ['aucun', 'Pas dans le stock']];
+    return h`${tete('fv', 'Vérifie ton ticket', pluriel(t.articles.length, 'article lu', 'articles lus'), ['frigo', 'Frigo'])}<main><form data-f="ticket"><div class="duo">${champ('magasin', 'Magasin', `maxlength="60" list="magasins" autocomplete="off" ${val(t.magasin)}`)}${champ('jour', 'Date d\'achat', `type="date" required max="${O.jourLocal()}" ${val(t.jour ?? O.jourLocal())}`)}</div>
+    <p class="fin">Décoche ce que tu ne veux pas garder. Appuie sur un article pour corriger, choisir l'endroit ou mettre sa date de péremption.</p>
+    <ul class="lignes">${t.articles.map((a, i) => h`<li class="article" data-i="${i}"><input type="checkbox" name="ok-${i}" aria-label="Garder ${a.nom}" ${brut(a.fait ? 'disabled' : a.ote ? '' : 'checked')}><details><summary><span class="pousse"><span class="nom">${a.nom}</span><span class="fin"></span></span><b class="val"></b></summary><div class="detail">${champ(`nom-${i}`, 'Produit', `maxlength="80" list="noms" autocomplete="off" ${val(a.nom)}`)}
+      <div class="duo">${champ(`format-${i}`, 'Format', `maxlength="40" autocomplete="off" placeholder="1 L, 500 g…" ${val(a.format)}`)}${champ(`quantite-${i}`, 'Quantité', `inputmode="decimal" autocomplete="off" ${val(String(a.quantite).replace('.', ','))}`)}</div>
+      <div class="duo">${champ(`prix-${i}`, 'Prix d\'un seul (€)', `inputmode="decimal" autocomplete="off" ${val(a.prix.toFixed(2).replace('.', ','))}`)}<label class="champ">Emplacement<select name="lieu-${i}">${choix.map(([v, l]) => h`<option value="${v}" ${brut(v === a.lieu ? 'selected' : '')}>${l}</option>`)}</select></label></div>${champ(`peremption-${i}`, 'Date de péremption', `type="date" ${val(a.peremption)}`)}</div></details></li>`)}</ul>
+    <section class="carte fj"><div class="rang"><b>Total gardé</b><b id="somme" style="font-size:26px"></b></div><p id="ecart"></p></section>
+    <p class="erreur" role="alert" hidden></p><button>Enregistrer les achats</button><p class="fin" id="lecture" role="status"></p>${photo('phototicket', 'Ajouter la suite du ticket', true)}<button type="button" class="lien" data-a="oterticket">Recommencer</button></form>${suggestions()}</main>`;
   },
   depense: () => h`${tete('fv', 'Ajouter une dépense', 'Pour un achat que tu n\'as pas rangé produit par produit', ['depenses', 'Dépenses'])}<main><form data-f="depense">${champ('libelle', 'Description', 'required maxlength="120" autocomplete="off" placeholder="Courses de la semaine"')}<div class="duo">${champ('montant', 'Montant (€)', 'required inputmode="decimal" autocomplete="off" placeholder="42,50"')}${champ('jour', 'Date', `type="date" required ${val(O.jourLocal())}`)}</div>${champ('magasin', 'Magasin', 'maxlength="60" list="magasins" autocomplete="off" placeholder="Facultatif"')}<p class="erreur" role="alert" hidden></p><button>Ajouter</button></form>${suggestions()}</main>`
 };
@@ -194,7 +208,7 @@ function dessiner() {
   else if (!D.foyer || !D.moi) { v = E.choix(); cle = 'choix'; }
   else { const [n, id] = route(); v = E[n](id); cle = n + id; }
   const foyer = document.activeElement?.id; app.innerHTML = ech(v);
-  if (cle !== affiche) { affiche = cle; scrollTo(0, 0); } else if (foyer) document.getElementById(foyer)?.focus();
+  if (cle.startsWith('ticket')) compterTicket(); if (cle !== affiche) { affiche = cle; scrollTo(0, 0); } else if (foyer) document.getElementById(foyer)?.focus();
 }
 
 // ---------- Actions ----------
@@ -221,6 +235,8 @@ const A = { // boutons
     } else etat.zone = { ...PARIS, km, moi: false };
     dessiner(); await remplir();
   },
+  oterticket() { etat.ticket = null; dessiner(); },
+  autre(v) { const p = etat.autres[v], f = $('form[data-f=stock]'); f.nom.value = p.nom; if (p.format && !f.format.value) f.format.value = p.format; montrerUnite(); info(`${p.nom} choisi.`); },
   async code() { await rpc('nouveau_code'); },
   async copier(v) { try { await navigator.clipboard.writeText(v); info('Code copié.'); } catch { info('Appuie longtemps sur le code pour le copier.'); } },
   async retirer(v) { const n = D.profils.find(p => p.id === v)?.nom; if (confirm(`Retirer ${n} de la famille ? Cette personne ne verra plus rien.`)) await rpc('retirer_membre', { p_user: v }); },
@@ -242,10 +258,61 @@ const A = { // boutons
 };
 const besoin = (v, m) => { if (v == null || v <= 0) throw { clair: m }; return v; };
 async function remplirCode(f, code, trouver, date) {
-  f.dataset.code = code; info('Recherche du produit…'); const p = await trouver; if (!f.isConnected) return info();
+  $('#autres').hidden = true; f.dataset.code = code; info('Recherche du produit…'); const p = await trouver; if (!f.isConnected) return info();
   f.nom.value = p?.nom ?? ''; f.format.value = p?.format ?? '';
   if (p) info(date ? `${p.nom}, ${O.dateLongue(date)}. Vérifie la date.` : `${p.nom} trouvé. Complète sa date et son prix.`);
-  else { info(`Code ${code} inconnu. Écris le nom du produit, ce téléphone le retiendra.`); f.nom.focus(); }
+  montrerUnite(); if (!p) { info(`Code ${code} inconnu. Écris le nom du produit, ce téléphone le retiendra.`); f.nom.focus(); }
+}
+// Prix au kilo ou au litre, dès que le prix ou le format change.
+function montrerUnite() {
+  const z = $('#unite'), prix = $('#prix'); if (!z || !prix) return; const p = O.lireNombre(prix.value), format = $('#format')?.value ?? prix.form.dataset.format ?? '', u = p ? O.prixUnite(p, format) : '';
+  z.hidden = !p; z.textContent = u ? `Soit ${u}` : $('#format') ? 'Écris le format (1 L, 500 g, 6 x 25 cl) pour voir le prix au kilo ou au litre.' : 'Pas de prix au kilo : ce produit n\'a pas de poids ni de volume.';
+}
+// Relit les lignes du ticket à l'écran : résumé de chaque article, total et écart avec le total imprimé.
+function compterTicket() {
+  const f = $('form[data-f=ticket]'), t = etat.ticket; if (!f || !t) return; let c = 0;
+  for (const li of f.querySelectorAll('.article')) {
+    const i = li.dataset.i, v = n => f.elements[`${n}-${i}`].value, q = O.lireNombre(v('quantite')), p = O.lireNombre(v('prix')), garde = f.elements[`ok-${i}`].checked, un = p ? O.prixUnite(p, v('format')) : '';
+    li.classList.toggle('ote', !garde); li.querySelector('.nom').textContent = v('nom'); li.querySelector('.val').textContent = q && p ? O.euros(Math.round(q * p * 100) / 100) : '?';
+    li.querySelector('summary .fin').textContent = t.articles[i].fait ? 'Déjà enregistré' : sousNom(q !== 1 && q && p && `${nombre(q)} × ${O.euros(p)}`, un, v('lieu') === 'aucun' ? 'pas dans le stock' : LIEUX.find(l => l[0] === v('lieu'))[1].toLowerCase(), v('peremption') && O.dateCourte(v('peremption')));
+    if ((garde || t.articles[i].fait) && q && p) c += Math.round(q * p * 100);
+  }
+  $('#somme').textContent = O.euros(c / 100); const e = t.total == null ? null : Math.round(t.total * 100) - c;
+  $('#ecart').textContent = e == null ? 'Le total imprimé n\'a pas été lu. Compare avec ton ticket.' : Math.abs(e) <= 3 ? `C'est bien le total du ticket (${O.euros(t.total)}).` : `Le ticket dit ${O.euros(t.total)}, soit ${O.euros(Math.abs(e) / 100)} de ${e > 0 ? 'plus. Un article manque ou un prix est mal lu' : 'moins. Un prix est mal lu ou un article est en trop'}.`;
+}
+// Noms corrigés sur un ticket, retenus sur ce téléphone : « LT 1/2 ECR » redevient ton nom la fois suivante.
+const libelles = () => { try { return JSON.parse(localStorage.getItem('libelles') ?? '{}'); } catch { return {}; } };
+const cleTicket = (m, brut) => O.simple(m + ' ' + brut);
+async function lireTickets(fichiers) {
+  const z = $('#lecture'), dire = x => { if (z.isConnected) z.textContent = x; }; const lus = [];
+  try {
+    for (const [n, f] of fichiers.entries()) {
+      const quoi = fichiers.length > 1 ? `Photo ${n + 1} sur ${fichiers.length} : ` : ''; dire(quoi + 'préparation de la lecture…');
+      const juger = x => { const r = lireTicket(x), k = r.articles.length; return !k ? 0 : r.total && Math.abs(r.total - r.somme) <= .02 ? 1 : Math.min(.9, k / 60 + (r.total ? .3 * Math.max(0, 1 - Math.abs(r.total - r.somme) / r.total) : 0)); };
+      const r = lireTicket(await lirePhotoTicket(f, juger, i => dire(quoi + (i ? 'je relis pour vérifier…' : 'lecture du ticket…')))), m = r.magasin || etat.ticket?.magasin || lus[0]?.magasin || '', l = libelles();
+      for (const a of r.articles) { const k = l[cleTicket(m, a.brut)], p = D.produits.filter(p => O.simple(p.nom) === O.simple(a.nom)); Object.assign(a, k ? { nom: k.nom, format: a.format || k.format, lieu: k.lieu } : { lieu: lieuProbable(a.nom), format: a.format || (p.length === 1 ? p[0].format : '') }); }
+      lus.push(r);
+    }
+  } catch { dire('La lecture n\'a pas marché. Vérifie ta connexion, puis réessaie.'); return; }
+  if (lus.every(r => !r.articles.length)) { dire('Je n\'ai lu aucun article. Reprends la photo plus près, bien à plat et sans ombre.'); return; }
+  if (route()[0] !== 'ticket' || !session) return;
+  const e = $('form[data-f=ticket]')?.elements, t = etat.ticket; // garde ce qui a déjà été corrigé à l'écran
+  if (e && t) { t.magasin = e.magasin.value; t.jour = e.jour.value; t.articles.forEach((a, i) => {
+    const x = n => e[`${n}-${i}`], change = n => x(n).value !== x(n).defaultValue, q = O.lireNombre(x('quantite').value), p = O.lireNombre(x('prix').value);
+    if (change('nom')) a.nom = x('nom').value || a.nom; if (change('format')) a.format = x('format').value; a.lieu = x('lieu').value; a.peremption = x('peremption').value; a.ote = !x('ok').checked;
+    if ((change('quantite') || change('prix')) && q && p) Object.assign(a, { quantite: q, prix: p, montant: Math.round(q * p * 100) / 100, corrige: true });
+  }); }
+  etat.ticket = lus.reduce((a, b) => a ? reunir(a, b) : b, t); dessiner(); scrollTo(0, 0);
+}
+async function lireProduit(fichier) {
+  const f = $('form[data-f=stock]'), z = $('#autres'); if (!f) return; z.hidden = false; const dire = x => { z.replaceChildren(Object.assign(document.createElement('p'), { textContent: x })); z.setAttribute('role', 'status'); };
+  try {
+    dire('Je regarde la photo…'); const r = await lirePhotoProduit(fichier, e => dire(e === 'code' ? 'Je cherche un code-barres…' : 'Je lis l\'emballage…')); if (!f.isConnected) return;
+    if (r.code) { const k = codes()[r.code]; await remplirCode(f, r.code, k ? Promise.resolve(k) : chercherProduit(r.code).catch(() => undefined)); return; }
+    dire('Je cherche le produit…'); const p = await comprendreEmballage(r, D.produits); if (!f.isConnected) return; delete f.dataset.code;
+    if (p.nom) { f.nom.value = p.nom.slice(0, 80); f.emplacement.value = ['frigo', 'congelateur', 'placard'].includes(lieuProbable(p.nom)) ? lieuProbable(p.nom) : 'placard'; } if (p.format) f.format.value = p.format; if (p.date) poserDate(p.date); montrerUnite(); etat.autres = p.autres;
+    z.innerHTML = ech(!p.nom ? h`<p>Je n'arrive pas à lire cet emballage. Reprends la photo de face et de plus près, ou écris le nom.</p>` : h`<p>${p.sur ? 'Fiche remplie d\'après la photo. Vérifie le nom et le format.' : 'Produit non trouvé dans la base. J\'ai mis les mots lus, corrige le nom.'}${!p.date && ' La date n\'est pas sur cette photo.'}</p>${p.autres.length > 0 && h`<p class="fin">Ce n'est pas ça ? Choisis :</p>${p.autres.map((x, i) => h`<button type="button" class="doux" data-a="autre" data-v="${i}">${x.nom}</button>`)}`}`);
+  } catch { dire('La photo n\'a pas pu être lue. Vérifie ta connexion, puis réessaie.'); }
 }
 const poserDate = d => { $('#peremption').value = d; $('#aidedate').textContent = `Date lue : ${O.dateLongue(d)}. Vérifie-la sur l'emballage.`; };
 // Noms déjà donnés à un code-barres sur ce téléphone.
@@ -274,12 +341,30 @@ const F = { // formulaires
     if (f.dataset.code) retenir(f.dataset.code, { nom: x.nom.trim(), format: x.format.trim() });
     etat.lieu = x.emplacement; await charger(); const suite = v && D.liste.find(l => l.coche); info(`${x.nom.trim()} est rangé.`); location.hash = suite ? 'ajout-l-' + suite.id : 'frigo';
   },
+  async ticket(x) {
+    const t = etat.ticket, garde = t.articles.map((a, i) => [a, i]).filter(([a, i]) => x[`ok-${i}`] && !a.fait); if (!garde.length) throw { clair: 'Garde au moins un article.' };
+    const achats = garde.map(([a, i]) => ({ a, nom: x[`nom-${i}`].trim() || a.nom, format: x[`format-${i}`].trim(), q: besoin(O.lireNombre(x[`quantite-${i}`]), `Vérifie la quantité de « ${a.nom} ».`), prix: besoin(O.lireNombre(x[`prix-${i}`]), `Vérifie le prix de « ${a.nom} ».`), lieu: x[`lieu-${i}`], date: x[`peremption-${i}`] || null })), magasin = x.magasin.trim();
+    try {
+      for (const c of achats) {
+        const l = D.liste.find(l => O.simple(l.nom) === O.simple(c.nom));
+        if (c.lieu === 'aucun') {
+          if (magasin) await rpc('noter_prix', { p_produit: await rpc('trouver_produit', { p_nom: c.nom, p_format: c.format }), p_magasin: magasin, p_prix: c.prix, p_jour: x.jour });
+          await appel(db.from('depenses').insert({ libelle: c.nom, montant: Math.round(c.q * c.prix * 100) / 100, magasin, jour: x.jour })); if (l) await appel(db.from('liste').delete().eq('id', l.id));
+        } else await rpc('ajouter_stock', { p_nom: c.nom, p_format: c.format, p_quantite: c.q, p_peremption: c.date, p_emplacement: c.lieu, p_prix: c.prix, p_magasin: magasin, p_liste: l?.id ?? null, p_jour: x.jour });
+        c.a.fait = true; try { localStorage.setItem('libelles', JSON.stringify(Object.fromEntries([...Object.entries(libelles()), [cleTicket(magasin, c.a.brut), { nom: c.nom, format: c.format, lieu: c.lieu }]].slice(-800)))); } catch { /* stockage plein ou bloqué */ }
+      }
+    } catch (e) { // ce qui est déjà enregistré ne doit pas l'être deux fois
+      document.querySelectorAll('.article').forEach(li => { if (t.articles[li.dataset.i].fait) { const b = li.querySelector('input[type=checkbox]'); b.checked = false; b.disabled = true; } }); compterTicket();
+      const n = t.articles.filter(a => a.fait).length; throw { clair: `${/fetch|network|load failed/i.test(e?.message) ? 'La connexion a coupé.' : 'Ça n\'a pas marché.'} ${n ? `${pluriel(n, 'article est enregistré', 'articles sont enregistrés')}. Appuie encore pour le reste.` : 'Rien n\'a été enregistré.'}` };
+    }
+    etat.ticket = null; etat.lieu = 'tout'; info(`${pluriel(achats.length, 'achat enregistré', 'achats enregistrés')}. Pense aux dates de péremption.`); location.hash = 'frigo';
+  },
   async depense(x) { await appel(db.from('depenses').insert({ libelle: x.libelle.trim(), montant: besoin(O.lireNombre(x.montant), 'Écris le montant comme ceci : 42,50'), magasin: x.magasin.trim(), jour: x.jour })); location.hash = 'depenses'; }
 };
 async function faire(f) { try { await f(); } catch (e) { info(expliquer(e)); } if (session) await actualiser(); }
 app.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; const { a, v } = b.dataset;
-  if (['compte', 'lieu', 'mois', 'produit', 'copier', 'exporter', 'tri', 'plusde'].includes(a)) return A[a](v);
+  if (['compte', 'lieu', 'mois', 'produit', 'copier', 'exporter', 'tri', 'plusde', 'oterticket', 'autre'].includes(a)) return A[a](v);
   if (b.tagName === 'BUTTON') b.disabled = true; await faire(() => A[a](v)); if (b.isConnected) b.disabled = false;
 });
 app.addEventListener('submit', async e => {
@@ -293,6 +378,11 @@ app.addEventListener('input', e => { // recherche, et format repris du produit c
   if (e.target.id === 'nom' && /^\s*(\d\s*){8,13}$/.test(e.target.value) && O.bonCode(e.target.value.replace(/\s/g, ''))) { const c = e.target.value.replace(/\s/g, ''), k = codes()[c]; remplirCode(e.target.form, c, k ? Promise.resolve(k) : chercherProduit(c).catch(() => undefined)); return; } // numéro du code-barres écrit à la main
   if (e.target.id === 'nom' && $('#format') && !$('#format').value) { const p = D.produits.filter(p => O.simple(p.nom) === O.simple(e.target.value)); if (p.length === 1) $('#format').value = p[0].format; }
 });
+app.addEventListener('input', e => { if (['prix', 'format', 'nom'].includes(e.target.id)) montrerUnite(); if (e.target.form?.dataset.f === 'ticket') compterTicket(); });
+app.addEventListener('change', async e => {
+  const x = e.target; if (x.type !== 'file' || !x.files.length) return; const f = [...x.files]; x.value = ''; x.disabled = true;
+  if (x.id === 'phototicket') await lireTickets(f); else if (x.id === 'photoproduit') await lireProduit(f[0]); x.disabled = false;
+});
 addEventListener('hashchange', () => { dessiner(); if (location.hash === '#ajout-scan') { history.replaceState(null, '', '#ajout'); faire(A.scancode); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) actualiser(); });
 addEventListener('online', () => actualiser());
@@ -300,7 +390,7 @@ addEventListener('online', () => actualiser());
 // ---------- Démarrage ----------
 if (db) db.auth.onAuthStateChange((ev, s) => {
   const avant = session?.user.id; session = s; if (ev === 'PASSWORD_RECOVERY') nouveauMdp = true;
-  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, cherche: '', produit: null, mois: 0, lieu: 'frigo' }); dessiner(); }
+  if (!s) { D = null; if (canal) { db.removeChannel(canal.c); canal = null; } Object.assign(etat, { cat: { q: '', enseigne: '', res: null, prix: null, montre: 20 }, zone: { ...PARIS, km: 20, moi: false }, ticket: null, cherche: '', produit: null, mois: 0, lieu: 'frigo' }); dessiner(); }
   else if (s.user.id !== avant || !D) { D = null; dessiner(); setTimeout(actualiser); } // setTimeout : pas d'appel Supabase dans ce rappel
 });
 else dessiner();

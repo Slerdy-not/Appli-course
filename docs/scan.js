@@ -138,3 +138,36 @@ export function scanner(etapes, surCode) {
   });
 }
 
+// ---------- Photos : ticket de caisse et emballage ----------
+let lecteurFr; // données françaises, pour les accents
+const lecteurFrancais = () => lecteurFr ??= script('tesseract.min.js').then(() => window.Tesseract.createWorker('fra', 1, { workerPath: DOSSIER + 'worker.min.js', corePath: DOSSIER.slice(0, -1), langPath: DOSSIER.slice(0, -1), workerBlobURL: false })).catch(e => { lecteurFr = null; throw e; });
+const enToile = (im, l, agrandir) => { const k = Math.min(agrandir ? 2 : 1, l / im.width, Math.sqrt(6e6 / (im.width * im.height))), t = document.createElement('canvas'); t.width = Math.round(im.width * k); t.height = Math.round(im.height * k); const c = t.getContext('2d', { willReadFrequently: true }); c.imageSmoothingQuality = 'high'; c.drawImage(im, 0, 0, t.width, t.height); return t; };
+// Essaie plusieurs traitements jusqu'à ce que juger(texte) renvoie 1, et garde le meilleur texte.
+export async function lirePhotoTicket(fichier, juger, dire = () => {}) {
+  const im = await createImageBitmap(fichier), o = await lecteurFrancais(); let mieux = { note: -1, texte: '' };
+  try { for (const [i, [l, part, gain, base, mode]] of [[1600, 24, 2.2, 205, '4'], [1200, 16, 1.8, 200, '6'], [2000, 30, 2.6, 215, '6']].entries()) {
+    dire(i); const t = enToile(im, l, true); egaliser(t, part, gain, base); await o.setParameters({ tessedit_pageseg_mode: mode, preserve_interword_spaces: '1' });
+    const texte = (await o.recognize(t)).data.text, note = juger(texte); if (note > mieux.note) mieux = { note, texte }; if (note >= 1) break;
+  } } finally { im.close(); } return mieux.texte;
+}
+const tourner = (t, sens) => { const r = document.createElement('canvas'), c = r.getContext('2d', { willReadFrequently: true }); r.width = t.height; r.height = t.width; c.translate(r.width / 2, r.height / 2); c.rotate(sens * Math.PI / 180); c.drawImage(t, -t.width / 2, -t.height / 2); return r; };
+// Code-barres s'il est visible, sinon les mots de l'emballage avec leur taille.
+export async function lirePhotoProduit(fichier, dire = () => {}) {
+  const im = await createImageBitmap(fichier);
+  try {
+    dire('code'); const lire = await lecteurCode(), vus = {};
+    for (const part of [1, .6]) for (let n = 0; n < 4; n++) { const t = document.createElement('canvas'), l = im.width * part, h = im.height * part, k = Math.min(1, (n === 2 ? 900 : 1600) / l); t.width = Math.round(l * k); t.height = Math.round(h * k); t.getContext('2d', { willReadFrequently: true }).drawImage(im, (im.width - l) / 2, (im.height - h) / 2, l, h, 0, 0, t.width, t.height); const c = await lire(t, n).catch(() => null); if (c && (vus[c] = (vus[c] ?? 0) + 1) > 1) return { code: c }; }
+    dire('texte'); const o = await lecteurFrancais(); let mots = [], texte = ''; await o.setParameters({ tessedit_pageseg_mode: '11', preserve_interword_spaces: '0' });
+    // Petites images : les très grands titres ne se lisent qu'une fois réduits. Sens suivants : objet photographié couché.
+    for (const sens of [0, 90, 270]) {
+      const m = [];
+      for (const [l, egal] of sens ? [[1000, true], [500, false]] : [[1300, false], [1000, true], [550, false], [500, true]]) {
+        let t = enToile(im, l * (sens ? im.width / im.height : 1), true); if (sens) t = tourner(t, sens); if (egal) egaliser(t, 8, 1.8, 150);
+        const { data } = await o.recognize(t, {}, { text: true, blocks: true }); texte += data.text + '\n';
+        for (const b of data.blocks ?? []) for (const p of b.paragraphs) for (const g of p.lines) for (const w of g.words) m.push({ texte: w.text, sur: w.confidence, haut: (w.bbox.y1 - w.bbox.y0) / Math.max(t.width, t.height) });
+      }
+      const force = l => l.filter(w => w.sur > 70 && /\p{L}{4,}/u.test(w.texte)).reduce((a, w) => a + w.texte.length, 0); if (force(m) > force(mots)) mots = m; if (force(mots) > 24) break;
+    }
+    return { mots, texte };
+  } finally { im.close(); }
+}

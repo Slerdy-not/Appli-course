@@ -42,6 +42,11 @@ export async function chercherCatalogue(texte, enseigne) {
   return [...prix.map((p, i) => [p, 49 - i * .4, true]), ...[...un, ...deux].map((p, i) => [p, 49 - i * .24, false])].map(([p, bonus, releve]) => { const n = nommer(p); if (!n) return null; const s = simple(n.nom); return { code: String(p.code), ...n, releve, rang: ms.filter(m => s.includes(m)).length * 100 + (s.startsWith(ms[0]) ? 50 : 0) + bonus }; })
     .filter(p => { if (!p || p.rang < 100) return false; const k = simple(p.nom + ' ' + p.format); if (vus.has(k) || vus.has(p.code)) return false; vus.add(k).add(p.code); return true; }).sort((a, b) => b.rang - a.rang).slice(0, 160);
 }
+// Produits dont le nom contient au moins un des mots lus sur une photo, les plus ressemblants d'abord.
+export async function chercherMots(mots) {
+  const d = await lire('https://search.openfoodfacts.org/search', { q: `(${mots.join(' OR ')}) countries:"en:france"`, langs: 'fr', page_size: 60, fields: 'code,product_name,product_name_fr,abbreviated_product_name_fr,generic_name_fr,brands,quantity' });
+  return (d?.hits ?? []).map(p => { const n = nommer(p); return n && { ...n, marque: Array.isArray(p.brands) ? p.brands.join(' ').replace(/\w\w:/g, '') : p.brands ?? '' }; }).filter(Boolean);
+}
 export function distance(a, b) { const r = Math.PI / 180, x = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lon - a.lon) * r / 2) ** 2; return 12742 * Math.asin(Math.sqrt(x)); }
 // Dernier prix vu dans chaque magasin depuis un an : { code: [{ magasin, ville, km, prix, le }] }. zone = { lat, lon, km } ou null pour toute la France (un prix par enseigne).
 export async function prixReleves(codes, zone, enseigne) {

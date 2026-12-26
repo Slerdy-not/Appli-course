@@ -9,6 +9,15 @@ export const dateLongue = s => versDate(s).toLocaleDateString('fr-FR', { day: 'n
 export const bonCode = c => /^(\d{8}|\d{12,13})$/.test(c) && [...c.slice(0, -1)].reverse().reduce((t, x, i) => t + x * (i % 2 ? 1 : 3), +c.at(-1)) % 10 === 0;
 export const euros = n => Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 export const lireNombre = s => { const t = String(s ?? '').trim().replace(/[\s€]/g, '').replace(',', '.'); return /^\d+(\.\d{1,2})?$/.test(t) ? Number(t) : null; };
+// Contenance écrite dans un format : « 6 x 25 cl » donne { valeur: 1.5, u: 'L' }. null si ce n'est ni un poids ni un volume.
+const UNITES = { kg: [1, 'kg'], kilo: [1, 'kg'], kilos: [1, 'kg'], g: [.001, 'kg'], gr: [.001, 'kg'], grammes: [.001, 'kg'], mg: [1e-6, 'kg'], l: [1, 'L'], litre: [1, 'L'], litres: [1, 'L'], dl: [.1, 'L'], cl: [.01, 'L'], ml: [.001, 'L'] };
+export function mesure(format) {
+  const m = String(format ?? '').match(/(?<![\d,.\p{L}])(?:(\d{1,3})\s*[x×*]\s*)?(\d{1,5}(?:[.,]\d{1,3})?)\s*(kilos?|kg|grammes|gr|mg|g|litres?|l|dl|cl|ml)(?![\p{L}\d])(?:\s*[x×*]\s*(\d{1,3})(?![\d,.]))?/iu); if (!m) return null;
+  const [k, u] = UNITES[m[3].toLowerCase()], nb = +(m[1] ?? m[4] ?? 1), un = Number(m[2].replace(',', '.')), valeur = nb * un * k; if (!(valeur > 0)) return null;
+  const s = { l: 'L', litre: 'L', litres: 'L', kilo: 'kg', kilos: 'kg', gr: 'g', grammes: 'g' }[m[3].toLowerCase()] ?? m[3].toLowerCase(); return { valeur, u, texte: m[0], propre: `${nb > 1 ? nb + ' x ' : ''}${m[2].replace('.', ',')} ${s}` };
+}
+// Prix ramené au kilo ou au litre, ou '' si le format ne le permet pas.
+export function prixUnite(prix, format) { const m = mesure(format); return m && prix > 0 ? `${euros(prix / m.valeur)} le ${m.u === 'kg' ? 'kilo' : 'litre'}` : ''; }
 export function etatDate(s, auj) {
   if (!s) return { texte: 'Sans date', niveau: 2 };
   const j = joursRestants(s, auj);

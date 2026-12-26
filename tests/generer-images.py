@@ -65,3 +65,16 @@ def scene(width,W,H,ang=4,blur=1.2,dx=0,dy=0,shade=0,contrast=1):
     return noise(im)
 T={'normal':(700,1080,1920),'petit':(330,1080,1920),'tres_petit':(230,1080,1920),'flou':(700,1080,1920,4,5),'flou_fort':(700,1080,1920,4,7),'vertical':(500,1080,1920,90,2),'biais':(600,1080,1920,30,2),'biais45':(600,1080,1920,45,2),'decale':(500,1080,1920,3,2,150,420),'basse_def':(270,480,640,4,1),'basse_def_flou':(300,480,640,4,1.8),'sombre':(600,1080,1920,4,2,0,0,.75),'pale':(600,1080,1920,4,2,0,0,0,.4)}
 for n,a in T.items(): scene(*a).save(D+'h_'+n+'.png')
+
+# Ticket de caisse et emballage, pour photos.mjs
+def ticket(lignes,nom,ang=1.5):
+    f=fnt(F['Liberation Mono:bold'],34);im=Image.new('RGB',(960,60+46*len(lignes)),(246,245,240));d=ImageDraw.Draw(im)
+    for i,l in enumerate(lignes): d.text((40,30+46*i),l,font=f,fill=(50,50,60))
+    o=Image.new('RGB',(1300,im.height+300),(120,95,75));m=Image.new('L',im.size,255).rotate(ang,expand=True);im=im.rotate(ang,expand=True,resample=3);o.paste(im,(160,130),m)
+    g=Image.linear_gradient('L').rotate(90).resize(o.size);o=Image.composite(o,Image.blend(o,Image.new('RGB',o.size,'black'),.25),g);noise(o.filter(ImageFilter.GaussianBlur(.8))).save(D+nom)
+col=lambda n,p:n.ljust(30)+p.rjust(10)
+T=['            CARREFOUR MARKET','          12 RUE DE LA PAIX','',col('LAIT DEMI ECREME 1L','1,15 A'),col('YAOURT NATURE 500G','1,78 A'),col('  2 x 0,89',''),col('PATES COQUILLETTES 500G','0,95 A'),col('LESSIVE LIQUIDE 1,5L','7,50 B'),col('BANANES','1,68 A'),col('  0,845 kg x 1,99 EUR/kg','')]
+ticket(T+['',col('TOTAL A PAYER','13,06'),col('CB','13,06'),'','Le 24/12/2026 18:02'],'ticket.png'); ticket(T[:8],'ticket-a.png'); ticket([T[6],T[7],T[8],T[9],'',col('TOTAL A PAYER','13,06')],'ticket-b.png',-1)
+im=Image.new('RGB',(1200,1600),(235,240,245));d=ImageDraw.Draw(im);d.rectangle([150,150,1050,1450],fill=(30,80,150))
+for t,s,y in [('Laitière',150,260),('Yaourt nature',105,520),('au lait entier',70,680),('500 g',80,1250)]: d.text((600,y),t,font=fnt(F['Liberation Sans'],s),fill='white',anchor='mm')
+noise(im.filter(ImageFilter.GaussianBlur(1))).save(D+'emballage.png')
